@@ -23,6 +23,7 @@ extension ShowDraft {
             playback.hasEnded = true
             state.content = .showing(playback)
             effects.append(.showCurtain(.lastFrame(id)))
+            playerEnded(playback)
         case (_, .started): ignore(.stale)
         }
     }
