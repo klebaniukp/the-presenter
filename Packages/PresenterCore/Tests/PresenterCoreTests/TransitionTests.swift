@@ -1,0 +1,462 @@
+import Testing
+@testable import PresenterCore
+
+// MARK: - The state table
+
+/// A table event. Player and timer events are addressed to the column's current player.
+enum TableEvent: Sendable {
+    case command(String, OperatorCommand)
+    case started, positionChanged, ended, failed, staleFailed, transitionTimeout, guardTimeout
+
+    var name: String {
+        switch self {
+        case .command(let name, _): name
+        case .started: "started(5)"
+        case .positionChanged: "positionChanged(5)"
+        case .ended: "ended"
+        case .failed: "failed"
+        case .staleFailed: "stale failed"
+        case .transitionTimeout: "transition timeout"
+        case .guardTimeout: "guard timeout"
+        }
+    }
+
+    /// Why the player counts as failed, when this event makes a start or a player fail.
+    var failureReason: String? {
+        switch self {
+        case .failed: "boom"
+        case .ended: "ended before it was shown"
+        case .transitionTimeout: "timed out"
+        case .command, .started, .positionChanged, .staleFailed, .guardTimeout: nil
+        }
+    }
+
+    func event(in column: Column) -> ShowEvent {
+        let id = column.state.currentID
+        return switch self {
+        case .command(_, let command): .command(command)
+        case .started: .player(id, .started(Position(slide: 5, count: 10)))
+        case .positionChanged: .player(id, .positionChanged(Position(slide: 5, count: 10)))
+        case .ended: .player(id, .ended)
+        case .failed: .player(id, .failed(reason: "boom"))
+        case .staleFailed: .player(column.staleID, .failed(reason: "boom"))
+        case .transitionTimeout: .timerFired(.transition(id))
+        case .guardTimeout: .timerFired(.endGuard(1))
+        }
+    }
+}
+
+/// What a table cell says happens.
+enum Cell: Sendable {
+    case ignored(IgnoreReason) // "– reason"
+    case to(ContentSource, Item, slide: Int = 1, mode: PlaybackMode = .primary) // "to A1", "to A4s"
+    case send(PlayerCommand) // "A4 (send goTo(slide: 7))"
+    case shown(slide: Int) // on stage: "A5", "L5"
+    case stillStarting(slide: Int) // "to A5" from a position report: the same start goes on
+    case ended // "A4 ended (curtain:last)"
+}
+
+extension Column {
+    var currentNumber: UInt64? {
+        switch self {
+        case .N: nil
+        case .L, .S: 1
+        case .T, .P, .E, .X: 2
+        case .TL: 3
+        }
+    }
+
+    /// An id that is not the current one; a really stopped player's where the column has one.
+    var staleID: PlaybackID {
+        switch self {
+        case .L, .S: PlaybackID(99)
+        case .TL: PlaybackID(2)
+        case .N, .T, .P, .E, .X: PlaybackID(1)
+        }
+    }
+
+    /// The effects that take the current content off the stage.
+    var teardown: [ShowEffect] {
+        guard let number = currentNumber else { return [] }
+        let id = PlaybackID(number)
+        return switch self {
+        case .T, .TL: [.cancelTimer(.transition(id)), .stop(id)]
+        default: [.stop(id)]
+        }
+    }
+
+    /// The `lastPresented` that leaving this column records.
+    var deckLeft: ResumePoint? {
+        switch self {
+        case .P: ResumePoint(item: .A, slide: 4)
+        case .E, .X: ResumePoint(item: .A, slide: 10)
+        case .N, .L, .S, .T, .TL: nil
+        }
+    }
+}
+
+struct TableCase: Sendable, CustomTestStringConvertible {
+    let column: Column
+    let event: TableEvent
+    let cell: Cell
+    var testDescription: String { "\(event.name) in \(column)" }
+
+    /// The resulting state, the effects before `persist` and `log`, and the outcome.
+    func expected(from before: ShowState) -> (state: ShowState, effects: [ShowEffect], outcome: Outcome) {
+        var state = before
+        switch cell {
+        case .ignored(let reason):
+            return (state, [], .ignored(reason))
+        case .to(let source, let item, let slide, let mode):
+            let number = (column.currentNumber ?? 0) + 1
+            let id = PlaybackID(number)
+            let playback = Playback(id: id, source: source, item: item, mode: mode, position: Position(slide: slide))
+            state.lastToken = number
+            state.content = .transitioning(Transition(from: before.phase, to: playback))
+            if source == .item { state.queueAnchor = item.id }
+            state.lastPresented = column.deckLeft ?? before.lastPresented
+            let request = PlaybackRequest(id: id, item: item, mode: mode, slide: slide, loops: source != .item)
+            var effects: [ShowEffect] = []
+            // A failure is reported before anything else happens.
+            if let old = before.playback, let reason = event.failureReason {
+                effects.append(.notify(.playbackFailed(old.item.id, old.mode, reason: reason)))
+            }
+            effects.append(.showCurtain(.asSeen))
+            effects += column.teardown
+            effects += [.start(request), .startTimer(.transition(id), seconds: 10)]
+            if column == .N { effects.append(.setCover(.none)) } // revealing comes last
+            return (state, effects, .handled)
+        case .send(let command):
+            return (state, [.send(before.currentID, command)], .handled)
+        case .shown(let slide):
+            var playback = before.playback!
+            playback.position = Position(slide: slide, count: 10)
+            state.content = .showing(playback)
+            let starting = column == .T || column == .TL
+            return (state, starting ? [.cancelTimer(.transition(playback.id)), .hideCurtain] : [], .handled)
+        case .stillStarting(let slide):
+            guard case .transitioning(var transition) = before.content else { fatalError("not starting: \(column)") }
+            transition.to.position = Position(slide: slide, count: 10)
+            state.content = .transitioning(transition)
+            return (state, [], .handled)
+        case .ended:
+            var playback = before.playback!
+            playback.hasEnded = true
+            state.content = .showing(playback)
+            return (state, [.showCurtain(.lastFrame(playback.id))], .handled)
+        }
+    }
+
+    func expectedPhase(from before: ShowState) -> ShowPhase {
+        switch cell {
+        case .to, .stillStarting: .transitioning
+        case .shown:
+            switch before.playback?.source {
+            case .loop: .loop
+            case .situational: .situational
+            default: .presenting
+            }
+        case .ignored, .send, .ended: before.phase
+        }
+    }
+}
+
+/// One table row: a cell for each column, in the order N, L, S, T, TL, P, E, X.
+private func row(_ event: TableEvent, _ cells: Cell...) -> [TableCase] {
+    precondition(cells.count == Column.allCases.count, "\(event.name) needs one cell per column")
+    return zip(Column.allCases, cells).map { TableCase(column: $0, event: event, cell: $1) }
+}
+
+private let toLoop = Cell.to(.loop, .L)
+private let toSituational = Cell.to(.situational, .S)
+private let toA = Cell.to(.item, .A)
+private let toB = Cell.to(.item, .B)
+private let toC = Cell.to(.item, .C)
+private let toA7 = Cell.to(.item, .A, slide: 7)
+private let toASafe = Cell.to(.item, .A, mode: .safeMode)
+private let toLoopSafe = Cell.to(.loop, .L, mode: .safeMode)
+private let toSituationalSafe = Cell.to(.situational, .S, mode: .safeMode)
+private let there = Cell.ignored(.alreadyThere)
+private let busy = Cell.ignored(.transitioning)
+private let stale = Cell.ignored(.stale)
+private let goTo7 = Cell.send(.goTo(slide: 7))
+
+private let commandCases: [TableCase] = [
+    //                                              N       L       S       T       TL      P      E      X
+    row(.command("goLoop", .goLoop),                toLoop, there,  toLoop, toLoop, there,  toLoop, toLoop, toLoop),
+    row(.command("goSituational", .goSituational),
+        toSituational, toSituational, there, toSituational, toSituational, toSituational, toSituational, toSituational),
+    row(.command("goNextInQueue", .goNextInQueue),  toA,    toA,    toA,    busy,   toB,    toB,    toB,    toB),
+    row(.command("goItem(A)", .goItem(Item.A.id)),  toA,    toA,    toA,    there,  toA,    there,  there,  toA),
+    row(.command("goItem(C)", .goItem(Item.C.id)),  toC,    toC,    toC,    toC,    toC,    toC,    toC,    toC),
+    row(.command("returnTo(A,7)", .returnTo(Item.A.id, slide: 7)),
+        toA7, toA7, toA7, toA7, toA7, goTo7, goTo7, toA7),
+].flatMap { $0 }
+
+private let playerCases: [TableCase] = [
+    // Two lines per event: N, L, S, T, then TL, P, E, X.
+    row(.started,
+        stale, stale, stale, .shown(slide: 5),
+        .shown(slide: 5), stale, stale, stale),
+    row(.positionChanged,
+        stale, .shown(slide: 5), .shown(slide: 5), .stillStarting(slide: 5),
+        .stillStarting(slide: 5), .shown(slide: 5), .shown(slide: 5), stale),
+    row(.ended,
+        stale, .ended, .ended, toASafe,
+        toLoopSafe, .ended, .ended, stale),
+    row(.failed,
+        stale, toLoopSafe, toSituationalSafe, toASafe,
+        toLoopSafe, .to(.item, .A, slide: 4, mode: .safeMode), .to(.item, .A, slide: 10, mode: .safeMode), stale),
+    row(.staleFailed,
+        stale, stale, stale, stale,
+        stale, stale, stale, stale),
+    row(.transitionTimeout,
+        stale, stale, stale, toASafe,
+        toLoopSafe, stale, stale, stale),
+    row(.guardTimeout,
+        stale, stale, stale, stale,
+        stale, stale, stale, stale),
+].flatMap { $0 }
+
+private func check(_ testCase: TableCase) {
+    let before = testCase.column.state
+    let event = testCase.event.event(in: testCase.column)
+    let step = before.step(event)
+    let expected = testCase.expected(from: before)
+    let phase = testCase.expectedPhase(from: before)
+
+    var effects = expected.effects
+    if expected.state != before { effects.append(.persist) }
+    effects.append(.log(LogEntry(event: event, from: before.phase, to: phase, outcome: expected.outcome)))
+
+    #expect(step.state == expected.state)
+    #expect(step.state.phase == phase)
+    #expect(step.effects == effects)
+    #expect(step.outcome == expected.outcome)
+}
+
+@Test(arguments: commandCases)
+func goCommands(testCase: TableCase) {
+    check(testCase)
+}
+
+@Test(arguments: playerCases)
+func playerEvents(testCase: TableCase) {
+    check(testCase)
+}
+
+/// Guards the builders themselves: every expectation above is relative to these states.
+@Test(arguments: [
+    (Column.N, ShowPhase.black, nil, nil, nil),
+    (.L, .loop, Item.L.id, 1, 1),
+    (.S, .situational, Item.S.id, 1, 1),
+    (.T, .transitioning, Item.A.id, 2, 1),
+    (.TL, .transitioning, Item.L.id, 3, 1),
+    (.P, .presenting, Item.A.id, 2, 4),
+    (.E, .presenting, Item.A.id, 2, 10),
+    (.X, .presenting, Item.A.id, 2, 10),
+] as [(Column, ShowPhase, ItemID?, UInt64?, Int?)])
+func tableColumns(column: Column, phase: ShowPhase, item: ItemID?, number: UInt64?, slide: Int?) {
+    let state = column.state
+    #expect(state.phase == phase)
+    #expect(state.playback?.item.id == item)
+    #expect(state.playback?.id == number.map { PlaybackID($0) })
+    #expect(state.playback?.position.slide == slide)
+    #expect(state.playback?.position.isAtEnd == slide.map { _ in column == .E || column == .X })
+    #expect(state.playback?.hasEnded == slide.map { _ in column == .X })
+    #expect(state.queueAnchor == ([.T, .TL, .P, .E, .X].contains(column) ? Item.A.id : nil))
+    #expect(state.lastPresented == (column == .TL ? ResumePoint(item: .A, slide: 4) : nil))
+}
+
+// MARK: - Commands
+
+private let noLoop = Show(situational: .S, queue: [.A])
+private let noSituational = Show(loop: .L, queue: [.A])
+
+@Test(arguments: [
+    ("no loop", ShowState(show: noLoop), OperatorCommand.goLoop, OperatorNotice.noLoop),
+    ("no situational", ShowState(show: noSituational), .goSituational, .noSituational),
+    ("empty queue", ShowState(show: Show(loop: .L)), .goNextInQueue, .queueFinished),
+    ("queue finished", Column.N.state.after(.command(.goItem(Item.C.id))).started(), .goNextInQueue, .queueFinished),
+])
+func refusedCommands(name: String, before: ShowState, command: OperatorCommand, notice: OperatorNotice) {
+    let step = before.step(.command(command))
+    let log = LogEntry(event: .command(command), from: before.phase, to: before.phase, outcome: .ignored(.unavailable))
+    #expect(step.state == before, "\(name)")
+    #expect(step.effects == [.notify(notice), .log(log)], "\(name)")
+}
+
+private func removingA(_ column: Column) -> ShowState {
+    var state = column.state
+    state.show.queue.removeAll { $0.id == Item.A.id }
+    return state
+}
+
+/// Where a go command for an id ends up.
+enum Resolution: Sendable {
+    case starts(ContentSource, Item, slide: Int)
+    case sends(PlayerCommand)
+    case alreadyThere
+    case unknown(ItemID)
+}
+
+private let unknownID = ItemID()
+
+@Test(arguments: [
+    ("loop id", Column.N.state, OperatorCommand.goItem(Item.L.id), Resolution.starts(.loop, .L, slide: 1)),
+    ("situational id", Column.N.state, .goItem(Item.S.id), .starts(.situational, .S, slide: 1)),
+    ("loop id with a slide", Column.N.state, .returnTo(Item.L.id, slide: 3), .starts(.loop, .L, slide: 3)),
+    ("slide below 1", Column.N.state, .returnTo(Item.A.id, slide: 0), .starts(.item, .A, slide: 1)),
+    ("removed, on stage, returnTo", removingA(.P), .returnTo(Item.A.id, slide: 7), .sends(.goTo(slide: 7))),
+    ("removed, on stage, goItem", removingA(.P), .goItem(Item.A.id), .alreadyThere),
+    ("removed, last presented", removingA(.TL), .returnTo(Item.A.id, slide: 4), .starts(.item, .A, slide: 4)),
+    ("unknown, goItem", Column.P.state, .goItem(unknownID), .unknown(unknownID)),
+    ("unknown, returnTo", Column.P.state, .returnTo(unknownID, slide: 2), .unknown(unknownID)),
+])
+func resolve(name: String, before: ShowState, command: OperatorCommand, expected: Resolution) {
+    let step = before.step(.command(command))
+    let log = step.effects.last
+    switch expected {
+    case .starts(let source, let item, let slide):
+        #expect(step.state.playback?.source == source, "\(name)")
+        #expect(step.state.playback?.item == item, "\(name)")
+        #expect(step.state.playback?.position.slide == slide, "\(name)")
+        #expect(step.state.queueAnchor == (source == .item ? Item.A.id : nil), "\(name)")
+        #expect(step.outcome == .handled, "\(name)")
+    case .sends(let command):
+        #expect(step.state == before, "\(name)")
+        #expect(step.effects == [.send(before.currentID, command), log!], "\(name)")
+    case .alreadyThere:
+        #expect(step.state == before, "\(name)")
+        #expect(step.effects == [log!], "\(name)")
+        #expect(step.outcome == .ignored(.alreadyThere), "\(name)")
+    case .unknown(let id):
+        #expect(step.state == before, "\(name)")
+        #expect(step.effects == [.notify(.unknownItem(id)), log!], "\(name)")
+        #expect(step.outcome == .ignored(.unavailable), "\(name)")
+    }
+}
+
+@Test(arguments: [
+    ("goItem sets it", Column.N.state.after(.command(.goItem(Item.C.id))), Item.C.id),
+    ("goNextInQueue sets it", Column.P.state.after(.command(.goNextInQueue)), Item.B.id),
+    ("loop leaves it", Column.P.state.after(.command(.goLoop)).started(), Item.A.id),
+    ("situational leaves it", Column.P.state.after(.command(.goSituational)).started(), Item.A.id),
+    ("failed start keeps it", Column.P.state.after(.command(.goItem(Item.C.id))).failed().failed(), Item.C.id),
+])
+func anchor(name: String, state: ShowState, expected: ItemID) {
+    #expect(state.queueAnchor == expected, "\(name)")
+}
+
+/// A starting A at slide 4 in safe mode.
+private let startingSafeA = Column.P.state.failed()
+
+@Test(arguments: [
+    ("primary, same slide", Column.T.state, 1, PlaybackMode.primary, false),
+    ("primary, other slide", Column.T.state, 7, .primary, true),
+    ("safe mode, same slide", startingSafeA, 4, .safeMode, false),
+    ("safe mode, other slide", startingSafeA, 7, .safeMode, true),
+])
+func returnToWhileStarting(name: String, before: ShowState, slide: Int, mode: PlaybackMode, restarts: Bool) {
+    let command = OperatorCommand.returnTo(Item.A.id, slide: slide)
+    let step = before.step(.command(command))
+    let outcome = restarts ? Outcome.handled : .ignored(.alreadyThere)
+    let log = LogEntry(event: .command(command), from: .transitioning, to: .transitioning, outcome: outcome)
+    guard restarts else {
+        #expect(step.state == before, "\(name)")
+        #expect(step.effects == [.log(log)], "\(name)")
+        return
+    }
+    let old = before.currentID
+    let new = PlaybackID(old.rawValue + 1)
+    let request = PlaybackRequest(id: new, item: .A, mode: mode, slide: slide, loops: false)
+    #expect(step.effects == [
+        .showCurtain(.asSeen), .cancelTimer(.transition(old)), .stop(old),
+        .start(request), .startTimer(.transition(new), seconds: 10), .persist, .log(log),
+    ], "\(name)")
+    #expect(step.state.playback?.mode == mode, "\(name)")
+    #expect(step.state.playback?.position.slide == slide, "\(name)")
+}
+
+// MARK: - Covers
+
+@Test func coverOrder() {
+    let reveal = Column.N.state.step(.command(.goLoop))
+    let request = PlaybackRequest(id: PlaybackID(1), item: .L, mode: .primary, slide: 1, loops: true)
+    #expect(Array(reveal.effects.prefix(4)) == [
+        .showCurtain(.asSeen), .start(request), .startTimer(.transition(PlaybackID(1)), seconds: 10), .setCover(.none),
+    ])
+
+    var last = Column.L.state
+    while last.playback?.mode != .safeMode { last = last.failed() }
+    let hide = last.step(.player(last.currentID, .failed(reason: "boom")))
+    #expect(hide.state.content == .empty)
+    #expect(hide.effects.first == .setCover(.black))
+}
+
+// MARK: - End guard
+
+/// Column P with a hand-built open guard: nothing opens one yet.
+private func guarded(token: UInt64) -> ShowState {
+    var state = Column.P.state
+    var playback = state.playback!
+    playback.endGuard = token
+    state.content = .showing(playback)
+    return state
+}
+
+@Test func guardClearedOnLeave() {
+    let before = guarded(token: 7)
+    let step = before.step(.command(.goLoop))
+    let request = PlaybackRequest(id: PlaybackID(3), item: .L, mode: .primary, slide: 1, loops: true)
+    let log = LogEntry(event: .command(.goLoop), from: .presenting, to: .transitioning, outcome: .handled)
+    #expect(step.effects == [
+        .showCurtain(.asSeen), .cancelTimer(.endGuard(7)), .stop(PlaybackID(2)),
+        .start(request), .startTimer(.transition(PlaybackID(3)), seconds: 10), .persist, .log(log),
+    ])
+    #expect(step.state.lastPresented == ResumePoint(item: .A, slide: 4))
+}
+
+@Test(arguments: [("current token clears it", 7, true), ("old token is stale", 6, false)] as [(String, UInt64, Bool)])
+func guardTimer(name: String, token: UInt64, clears: Bool) {
+    let before = guarded(token: 7)
+    let event = ShowEvent.timerFired(.endGuard(token))
+    let step = before.step(event)
+    let outcome = clears ? Outcome.handled : .ignored(.stale)
+    let log = ShowEffect.log(LogEntry(event: event, from: .presenting, to: .presenting, outcome: outcome))
+    #expect(step.state == (clears ? Column.P.state : before), "\(name)")
+    #expect(step.effects == (clears ? [.persist, log] : [log]), "\(name)")
+}
+
+// MARK: - Every step
+
+private let allEvents: [TableEvent] = [
+    .command("goLoop", .goLoop), .command("goSituational", .goSituational),
+    .command("goNextInQueue", .goNextInQueue), .command("goItem(A)", .goItem(Item.A.id)),
+    .command("goItem(unknown)", .goItem(unknownID)), .command("returnTo(A,7)", .returnTo(Item.A.id, slide: 7)),
+    .started, .positionChanged, .ended, .failed, .staleFailed, .transitionTimeout, .guardTimeout,
+]
+
+extension TableEvent: CustomTestStringConvertible {
+    var testDescription: String { name }
+}
+
+@Test(arguments: Column.allCases, allEvents)
+func everyStepLogsOnce(column: Column, tableEvent: TableEvent) {
+    let before = column.state
+    let event = tableEvent.event(in: column)
+    let step = before.step(event)
+    let logs = step.effects.filter { if case .log = $0 { true } else { false } }
+    let expected = ShowEffect.log(LogEntry(event: event, from: before.phase, to: step.state.phase, outcome: step.outcome))
+    #expect(logs == [expected])
+    #expect(step.effects.last == expected)
+}
+
+@Test(arguments: Column.allCases, allEvents)
+func persistOnlyWhenChanged(column: Column, tableEvent: TableEvent) {
+    let before = column.state
+    let step = before.step(tableEvent.event(in: column))
+    let changed = step.state != before
+    #expect(step.effects.filter { $0 == .persist }.count == (changed ? 1 : 0))
+    if changed { #expect(step.effects.dropLast().last == .persist) }
+}
