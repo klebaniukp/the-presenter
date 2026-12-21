@@ -8,6 +8,7 @@ enum TableEvent: Sendable {
     case input(InputAction)
     case command(String, OperatorCommand)
     case started, positionChanged, ended, failed, staleFailed, transitionTimeout, guardTimeout
+    case edit(String, Show)
 
     var name: String {
         switch self {
@@ -20,6 +21,7 @@ enum TableEvent: Sendable {
         case .staleFailed: "stale failed"
         case .transitionTimeout: "transition timeout"
         case .guardTimeout: "guard timeout"
+        case .edit(let name, _): name
         }
     }
 
@@ -29,7 +31,7 @@ enum TableEvent: Sendable {
         case .failed: "boom"
         case .ended: "ended before it was shown"
         case .transitionTimeout: "timed out"
-        case .input, .command, .started, .positionChanged, .staleFailed, .guardTimeout: nil
+        case .input, .command, .started, .positionChanged, .staleFailed, .guardTimeout, .edit: nil
         }
     }
 
@@ -38,6 +40,7 @@ enum TableEvent: Sendable {
         return switch self {
         case .input(let action): .input(action)
         case .command(_, let command): .command(command)
+        case .edit(_, let show): .showEdited(show)
         case .started: .player(id, .started(Position(slide: 5, count: 10)))
         case .positionChanged: .player(id, .positionChanged(Position(slide: 5, count: 10)))
         case .ended: .player(id, .ended)
@@ -53,6 +56,7 @@ enum TableEvent: Sendable {
 /// What a table cell says happens. A cell that is not ignored leaves no cover unless it is `under` one.
 indirect enum Cell: Sendable {
     case ignored(IgnoreReason) // "– reason"
+    case untouched // handled, but nothing changes: cover and open guard included
     case to(ContentSource, Item, slide: Int = 1, mode: PlaybackMode = .primary) // "to A1", "to A4s"
     case send(PlayerCommand) // "A4 (send goTo(slide: 7))"
     case shown(slide: Int) // on stage: "A5", "L5"
@@ -114,6 +118,7 @@ struct TableCase: Sendable, CustomTestStringConvertible {
     /// The resulting state, the effects before `persist` and `log`, and the outcome.
     func expected(from before: ShowState) -> (state: ShowState, effects: [ShowEffect], outcome: Outcome) {
         if case .ignored(let reason) = cell { return (before, [], .ignored(reason)) }
+        if case .untouched = cell { return (before, [], .handled) }
         var (cover, action, confirmed) = (Cover.none, cell, false)
         if case .under(let above, let inner) = cell { (cover, action) = (above, inner) }
         if case .confirms(let inner) = action { (action, confirmed) = (inner, true) }
@@ -133,7 +138,7 @@ struct TableCase: Sendable, CustomTestStringConvertible {
             }
         }
         switch action {
-        case .ignored, .under, .confirms: fatalError("not an action: \(testDescription)")
+        case .ignored, .untouched, .under, .confirms: fatalError("not an action: \(testDescription)")
         case .to(let source, let item, let slide, let mode):
             let number = before.lastToken + 1
             let id = PlaybackID(number)
@@ -195,7 +200,7 @@ struct TableCase: Sendable, CustomTestStringConvertible {
 
     func expectedPhase(from before: ShowState) -> ShowPhase {
         switch cell {
-        case .ignored: before.phase
+        case .ignored, .untouched: before.phase
         case .under(.frozen, _): .frozen
         case .under: .black
         case .to, .stillStarting, .confirms: .transitioning
@@ -334,6 +339,16 @@ private let playerCases: [TableCase] = [
         stale, stale, stale, stale),
 ].flatMap { $0 }
 
+private let kept = Cell.untouched
+
+private let editCases: [TableCase] = [
+    // Three lines per event: N, L, S, T, then TL, P, E, G, X, then BP, BT, FP, FX.
+    row(.edit("showEdited(same show)", .fixture),
+        kept, kept, kept, kept,
+        kept, kept, kept, kept, kept,
+        kept, kept, kept, kept),
+].flatMap { $0 }
+
 private func check(_ testCase: TableCase) {
     let before = testCase.column.state
     let event = testCase.event.event(in: testCase.column)
@@ -353,6 +368,11 @@ private func check(_ testCase: TableCase) {
 
 @Test(arguments: commandCases)
 func goCommands(testCase: TableCase) {
+    check(testCase)
+}
+
+@Test(arguments: editCases)
+func edits(testCase: TableCase) {
     check(testCase)
 }
 
@@ -566,6 +586,7 @@ private let allEvents: [TableEvent] = [
     .command("goNextInQueue", .goNextInQueue), .command("goItem(A)", .goItem(Item.A.id)),
     .command("goItem(unknown)", .goItem(unknownID)), .command("returnTo(A,7)", .returnTo(Item.A.id, slide: 7)),
     .started, .positionChanged, .ended, .failed, .staleFailed, .transitionTimeout, .guardTimeout,
+    .edit("showEdited(same show)", .fixture), .edit("showEdited(empty show)", Show()),
 ]
 
 extension TableEvent: CustomTestStringConvertible {
