@@ -2,7 +2,7 @@
 
 /// Columns of the spec's state table, built by sending events through the reducer.
 enum Column: String, CaseIterable, Sendable {
-    case N, L, S, T, TL, P, E, X
+    case N, L, S, T, TL, P, E, X, BP, BT, FP, FX
 
     var state: ShowState {
         let fresh = ShowState(show: .fixture)
@@ -16,6 +16,10 @@ enum Column: String, CaseIterable, Sendable {
         case .E: return Column.P.state.positionChanged(10, isAtEnd: true)
         // There is no end guard yet, so `ended` alone gives the column.
         case .X: return Column.E.state.player(.ended)
+        case .BP: return Column.P.state.after(.input(.black))
+        case .BT: return Column.T.state.after(.input(.black))
+        case .FP: return Column.P.state.after(.command(.freeze))
+        case .FX: return Column.X.state.after(.command(.freeze))
         }
     }
 }
