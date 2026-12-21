@@ -68,4 +68,5 @@ Central abstraction (refine in M1/M4): every playable item is driven through one
 ## Process
 - Task notes live in `work-tracker/<task>/` and **are committed** in this repository (owner, 2026-12-22). Rules: `.claude/rules/working-rules.md`.
 - Every change goes through a branch and a small pull request to `main`. Pull requests are opened by Claude and merged only by the owner. Follow-ups and problems found on the way become GitHub issues.
+- When something needs the owner (a decision, hardware, a permission prompt), flag it — a GitHub issue plus a line in the task's `progress.md` — and carry on with other work items. Stop only when the owner's input blocks everything that is left (owner, 2026-12-22).
 - Every part ships with tests. `swift test` must pass for each package a change touches.
