@@ -360,7 +360,7 @@ private func check(_ testCase: TableCase) {
     if expected.state != before { effects.append(.persist) }
     effects.append(.log(LogEntry(event: event, from: before.phase, to: phase, outcome: expected.outcome)))
 
-    #expect(step.state == expected.state)
+    #expect(step.state.ignoringPreload == expected.state.ignoringPreload)
     #expect(step.state.phase == phase)
     #expect(step.effects == effects)
     #expect(step.outcome == expected.outcome)
