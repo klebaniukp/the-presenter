@@ -4,6 +4,7 @@ public enum OperatorCommand: Equatable, Sendable {
     case goLoop, goSituational, goNextInQueue
     case goItem(ItemID)
     case returnTo(ItemID, slide: Int)
+    case freeze
 }
 
 public enum PlayerEvent: Equatable, Sendable {
@@ -19,6 +20,7 @@ public enum TimerID: Hashable, Sendable {
 }
 
 public enum ShowEvent: Equatable, Sendable {
+    case input(InputAction)
     case command(OperatorCommand)
     case player(PlaybackID, PlayerEvent)
     case timerFired(TimerID)

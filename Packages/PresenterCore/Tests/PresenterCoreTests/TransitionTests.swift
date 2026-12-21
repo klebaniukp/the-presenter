@@ -5,11 +5,13 @@ import Testing
 
 /// A table event. Player and timer events are addressed to the column's current player.
 enum TableEvent: Sendable {
+    case input(InputAction)
     case command(String, OperatorCommand)
     case started, positionChanged, ended, failed, staleFailed, transitionTimeout, guardTimeout
 
     var name: String {
         switch self {
+        case .input(let action): action.rawValue
         case .command(let name, _): name
         case .started: "started(5)"
         case .positionChanged: "positionChanged(5)"
@@ -27,13 +29,14 @@ enum TableEvent: Sendable {
         case .failed: "boom"
         case .ended: "ended before it was shown"
         case .transitionTimeout: "timed out"
-        case .command, .started, .positionChanged, .staleFailed, .guardTimeout: nil
+        case .input, .command, .started, .positionChanged, .staleFailed, .guardTimeout: nil
         }
     }
 
     func event(in column: Column) -> ShowEvent {
         let id = column.state.currentID
         return switch self {
+        case .input(let action): .input(action)
         case .command(_, let command): .command(command)
         case .started: .player(id, .started(Position(slide: 5, count: 10)))
         case .positionChanged: .player(id, .positionChanged(Position(slide: 5, count: 10)))
@@ -46,14 +49,16 @@ enum TableEvent: Sendable {
     }
 }
 
-/// What a table cell says happens.
-enum Cell: Sendable {
+/// What a table cell says happens. A cell that is not ignored leaves no cover unless it is `under` one.
+indirect enum Cell: Sendable {
     case ignored(IgnoreReason) // "– reason"
     case to(ContentSource, Item, slide: Int = 1, mode: PlaybackMode = .primary) // "to A1", "to A4s"
     case send(PlayerCommand) // "A4 (send goTo(slide: 7))"
     case shown(slide: Int) // on stage: "A5", "L5"
     case stillStarting(slide: Int) // "to A5" from a position report: the same start goes on
     case ended // "A4 ended (curtain:last)"
+    case stays // "A4", "A10 ended", or "to A1" for a start that goes on: the content is not touched
+    case under(Cover, Cell) // "+black", "+frozen"
 }
 
 extension Column {
@@ -61,7 +66,7 @@ extension Column {
         switch self {
         case .N: nil
         case .L, .S: 1
-        case .T, .P, .E, .X: 2
+        case .T, .P, .E, .X, .BP, .BT, .FP, .FX: 2
         case .TL: 3
         }
     }
@@ -71,7 +76,7 @@ extension Column {
         switch self {
         case .L, .S: PlaybackID(99)
         case .TL: PlaybackID(2)
-        case .N, .T, .P, .E, .X: PlaybackID(1)
+        case .N, .T, .P, .E, .X, .BP, .BT, .FP, .FX: PlaybackID(1)
         }
     }
 
@@ -80,7 +85,7 @@ extension Column {
         guard let number = currentNumber else { return [] }
         let id = PlaybackID(number)
         return switch self {
-        case .T, .TL: [.cancelTimer(.transition(id)), .stop(id)]
+        case .T, .TL, .BT: [.cancelTimer(.transition(id)), .stop(id)]
         default: [.stop(id)]
         }
     }
@@ -88,9 +93,9 @@ extension Column {
     /// The `lastPresented` that leaving this column records.
     var deckLeft: ResumePoint? {
         switch self {
-        case .P: ResumePoint(item: .A, slide: 4)
-        case .E, .X: ResumePoint(item: .A, slide: 10)
-        case .N, .L, .S, .T, .TL: nil
+        case .P, .BP, .FP: ResumePoint(item: .A, slide: 4)
+        case .E, .X, .FX: ResumePoint(item: .A, slide: 10)
+        case .N, .L, .S, .T, .TL, .BT: nil
         }
     }
 }
@@ -103,10 +108,14 @@ struct TableCase: Sendable, CustomTestStringConvertible {
 
     /// The resulting state, the effects before `persist` and `log`, and the outcome.
     func expected(from before: ShowState) -> (state: ShowState, effects: [ShowEffect], outcome: Outcome) {
+        if case .ignored(let reason) = cell { return (before, [], .ignored(reason)) }
+        var (cover, action) = (Cover.none, cell)
+        if case .under(let above, let inner) = cell { (cover, action) = (above, inner) }
         var state = before
-        switch cell {
-        case .ignored(let reason):
-            return (state, [], .ignored(reason))
+        state.cover = cover
+        var effects: [ShowEffect] = []
+        switch action {
+        case .ignored, .under: fatalError("not an action: \(testDescription)")
         case .to(let source, let item, let slide, let mode):
             let number = (column.currentNumber ?? 0) + 1
             let id = PlaybackID(number)
@@ -116,7 +125,6 @@ struct TableCase: Sendable, CustomTestStringConvertible {
             if source == .item { state.queueAnchor = item.id }
             state.lastPresented = column.deckLeft ?? before.lastPresented
             let request = PlaybackRequest(id: id, item: item, mode: mode, slide: slide, loops: source != .item)
-            var effects: [ShowEffect] = []
             // A failure is reported before anything else happens.
             if let old = before.playback, let reason = event.failureReason {
                 effects.append(.notify(.playbackFailed(old.item.id, old.mode, reason: reason)))
@@ -124,44 +132,53 @@ struct TableCase: Sendable, CustomTestStringConvertible {
             effects.append(.showCurtain(.asSeen))
             effects += column.teardown
             effects += [.start(request), .startTimer(.transition(id), seconds: 10)]
-            if column == .N { effects.append(.setCover(.none)) } // revealing comes last
-            return (state, effects, .handled)
         case .send(let command):
-            return (state, [.send(before.currentID, command)], .handled)
+            effects = [.send(before.currentID, command)]
         case .shown(let slide):
             var playback = before.playback!
             playback.position = Position(slide: slide, count: 10)
             state.content = .showing(playback)
-            let starting = column == .T || column == .TL
-            return (state, starting ? [.cancelTimer(.transition(playback.id)), .hideCurtain] : [], .handled)
+            if case .transitioning = before.content { effects = [.cancelTimer(.transition(playback.id)), .hideCurtain] }
         case .stillStarting(let slide):
             guard case .transitioning(var transition) = before.content else { fatalError("not starting: \(column)") }
             transition.to.position = Position(slide: slide, count: 10)
             state.content = .transitioning(transition)
-            return (state, [], .handled)
         case .ended:
             var playback = before.playback!
             playback.hasEnded = true
             state.content = .showing(playback)
-            return (state, [.showCurtain(.lastFrame(playback.id))], .handled)
+            effects = [.showCurtain(.lastFrame(playback.id))]
+        case .stays: break
         }
+        // Cover first when hiding, last when revealing.
+        if state.outputCover != before.outputCover {
+            effects.insert(.setCover(state.outputCover), at: state.outputCover == .none ? effects.endIndex : 0)
+        }
+        return (state, effects, .handled)
     }
 
     func expectedPhase(from before: ShowState) -> ShowPhase {
         switch cell {
+        case .ignored: before.phase
+        case .under(.frozen, _): .frozen
+        case .under: .black
         case .to, .stillStarting: .transitioning
-        case .shown:
-            switch before.playback?.source {
-            case .loop: .loop
-            case .situational: .situational
-            default: .presenting
+        case .shown, .send, .ended, .stays:
+            // Uncovered: the phase is that of what is underneath.
+            if case .transitioning = before.content, case .stays = cell {
+                .transitioning
+            } else {
+                switch before.playback?.source {
+                case .loop: .loop
+                case .situational: .situational
+                default: .presenting
+                }
             }
-        case .ignored, .send, .ended: before.phase
         }
     }
 }
 
-/// One table row: a cell for each column, in the order N, L, S, T, TL, P, E, X.
+/// One table row: a cell for each column, in the order N, L, S, T, TL, P, E, X, BP, BT, FP, FX.
 private func row(_ event: TableEvent, _ cells: Cell...) -> [TableCase] {
     precondition(cells.count == Column.allCases.count, "\(event.name) needs one cell per column")
     return zip(Column.allCases, cells).map { TableCase(column: $0, event: event, cell: $1) }
@@ -180,40 +197,95 @@ private let there = Cell.ignored(.alreadyThere)
 private let busy = Cell.ignored(.transitioning)
 private let stale = Cell.ignored(.stale)
 private let goTo7 = Cell.send(.goTo(slide: 7))
+private let nothing = Cell.ignored(.nothingToShow)
+private let away = Cell.ignored(.notPresenting)
+private let held = Cell.ignored(.heldAtEnd)
+private let iced = Cell.ignored(.frozen)
+private let next = Cell.send(.next)
+private let back = Cell.send(.previous)
+private let same = Cell.stays
+private let black = Cell.under(.black, .stays)
+private let frozen = Cell.under(.frozen, .stays)
+private func onBlack(_ cell: Cell) -> Cell { .under(.black, cell) }
+private func onFrozen(_ cell: Cell) -> Cell { .under(.frozen, cell) }
+
+private let inputCases: [TableCase] = [
+    // Three lines per event: N, L, S, T, then TL, P, E, X, then BP, BT, FP, FX.
+    row(.input(.next),
+        nothing, away, away, busy,
+        busy, next, held, held,
+        same, same, iced, iced),
+    row(.input(.previous),
+        nothing, away, away, busy,
+        busy, back, back, .to(.item, .A, slide: 10),
+        same, same, iced, iced),
+    row(.input(.black),
+        nothing, black, black, black,
+        black, black, black, black,
+        same, same, black, black),
+    row(.command("freeze", .freeze),
+        nothing, frozen, frozen, frozen,
+        frozen, frozen, frozen, frozen,
+        nothing, nothing, same, same),
+].flatMap { $0 }
 
 private let commandCases: [TableCase] = [
-    //                                              N       L       S       T       TL      P      E      X
-    row(.command("goLoop", .goLoop),                toLoop, there,  toLoop, toLoop, there,  toLoop, toLoop, toLoop),
+    // Three lines per event: N, L, S, T, then TL, P, E, X, then BP, BT, FP, FX.
+    row(.command("goLoop", .goLoop),
+        toLoop, there, toLoop, toLoop,
+        there, toLoop, toLoop, toLoop,
+        toLoop, toLoop, toLoop, toLoop),
     row(.command("goSituational", .goSituational),
-        toSituational, toSituational, there, toSituational, toSituational, toSituational, toSituational, toSituational),
-    row(.command("goNextInQueue", .goNextInQueue),  toA,    toA,    toA,    busy,   toB,    toB,    toB,    toB),
-    row(.command("goItem(A)", .goItem(Item.A.id)),  toA,    toA,    toA,    there,  toA,    there,  there,  toA),
-    row(.command("goItem(C)", .goItem(Item.C.id)),  toC,    toC,    toC,    toC,    toC,    toC,    toC,    toC),
+        toSituational, toSituational, there, toSituational,
+        toSituational, toSituational, toSituational, toSituational,
+        toSituational, toSituational, toSituational, toSituational),
+    row(.command("goNextInQueue", .goNextInQueue),
+        toA, toA, toA, busy,
+        toB, toB, toB, toB,
+        toB, busy, toB, toB),
+    row(.command("goItem(A)", .goItem(Item.A.id)),
+        toA, toA, toA, there,
+        toA, there, there, toA,
+        same, same, same, toA),
+    row(.command("goItem(C)", .goItem(Item.C.id)),
+        toC, toC, toC, toC,
+        toC, toC, toC, toC,
+        toC, toC, toC, toC),
     row(.command("returnTo(A,7)", .returnTo(Item.A.id, slide: 7)),
-        toA7, toA7, toA7, toA7, toA7, goTo7, goTo7, toA7),
+        toA7, toA7, toA7, toA7,
+        toA7, goTo7, goTo7, toA7,
+        goTo7, toA7, goTo7, toA7),
 ].flatMap { $0 }
 
 private let playerCases: [TableCase] = [
-    // Two lines per event: N, L, S, T, then TL, P, E, X.
+    // Three lines per event: N, L, S, T, then TL, P, E, X, then BP, BT, FP, FX.
     row(.started,
         stale, stale, stale, .shown(slide: 5),
-        .shown(slide: 5), stale, stale, stale),
+        .shown(slide: 5), stale, stale, stale,
+        stale, onBlack(.shown(slide: 5)), stale, stale),
     row(.positionChanged,
         stale, .shown(slide: 5), .shown(slide: 5), .stillStarting(slide: 5),
-        .stillStarting(slide: 5), .shown(slide: 5), .shown(slide: 5), stale),
+        .stillStarting(slide: 5), .shown(slide: 5), .shown(slide: 5), stale,
+        onBlack(.shown(slide: 5)), onBlack(.stillStarting(slide: 5)), onFrozen(.shown(slide: 5)), stale),
     row(.ended,
         stale, .ended, .ended, toASafe,
-        toLoopSafe, .ended, .ended, stale),
+        toLoopSafe, .ended, .ended, stale,
+        onBlack(.ended), onBlack(toASafe), onFrozen(.ended), stale),
     row(.failed,
         stale, toLoopSafe, toSituationalSafe, toASafe,
-        toLoopSafe, .to(.item, .A, slide: 4, mode: .safeMode), .to(.item, .A, slide: 10, mode: .safeMode), stale),
+        toLoopSafe, .to(.item, .A, slide: 4, mode: .safeMode), .to(.item, .A, slide: 10, mode: .safeMode), stale,
+        onBlack(.to(.item, .A, slide: 4, mode: .safeMode)), onBlack(toASafe),
+        onFrozen(.to(.item, .A, slide: 4, mode: .safeMode)), stale),
     row(.staleFailed,
+        stale, stale, stale, stale,
         stale, stale, stale, stale,
         stale, stale, stale, stale),
     row(.transitionTimeout,
         stale, stale, stale, toASafe,
-        toLoopSafe, stale, stale, stale),
+        toLoopSafe, stale, stale, stale,
+        stale, onBlack(toASafe), stale, stale),
     row(.guardTimeout,
+        stale, stale, stale, stale,
         stale, stale, stale, stale,
         stale, stale, stale, stale),
 ].flatMap { $0 }
@@ -245,6 +317,11 @@ func playerEvents(testCase: TableCase) {
     check(testCase)
 }
 
+@Test(arguments: inputCases)
+func inputs(testCase: TableCase) {
+    check(testCase)
+}
+
 /// Guards the builders themselves: every expectation above is relative to these states.
 @Test(arguments: [
     (Column.N, ShowPhase.black, nil, nil, nil),
@@ -255,6 +332,10 @@ func playerEvents(testCase: TableCase) {
     (.P, .presenting, Item.A.id, 2, 4),
     (.E, .presenting, Item.A.id, 2, 10),
     (.X, .presenting, Item.A.id, 2, 10),
+    (.BP, .black, Item.A.id, 2, 4),
+    (.BT, .black, Item.A.id, 2, 1),
+    (.FP, .frozen, Item.A.id, 2, 4),
+    (.FX, .frozen, Item.A.id, 2, 10),
 ] as [(Column, ShowPhase, ItemID?, UInt64?, Int?)])
 func tableColumns(column: Column, phase: ShowPhase, item: ItemID?, number: UInt64?, slide: Int?) {
     let state = column.state
@@ -262,9 +343,9 @@ func tableColumns(column: Column, phase: ShowPhase, item: ItemID?, number: UInt6
     #expect(state.playback?.item.id == item)
     #expect(state.playback?.id == number.map { PlaybackID($0) })
     #expect(state.playback?.position.slide == slide)
-    #expect(state.playback?.position.isAtEnd == slide.map { _ in column == .E || column == .X })
-    #expect(state.playback?.hasEnded == slide.map { _ in column == .X })
-    #expect(state.queueAnchor == ([.T, .TL, .P, .E, .X].contains(column) ? Item.A.id : nil))
+    #expect(state.playback?.position.isAtEnd == slide.map { _ in [.E, .X, .FX].contains(column) })
+    #expect(state.playback?.hasEnded == slide.map { _ in [.X, .FX].contains(column) })
+    #expect(state.queueAnchor == ([.T, .TL, .P, .E, .X, .BP, .BT, .FP, .FX].contains(column) ? Item.A.id : nil))
     #expect(state.lastPresented == (column == .TL ? ResumePoint(item: .A, slide: 4) : nil))
 }
 
@@ -431,6 +512,7 @@ func guardTimer(name: String, token: UInt64, clears: Bool) {
 // MARK: - Every step
 
 private let allEvents: [TableEvent] = [
+    .input(.next), .input(.previous), .input(.black), .command("freeze", .freeze),
     .command("goLoop", .goLoop), .command("goSituational", .goSituational),
     .command("goNextInQueue", .goNextInQueue), .command("goItem(A)", .goItem(Item.A.id)),
     .command("goItem(unknown)", .goItem(unknownID)), .command("returnTo(A,7)", .returnTo(Item.A.id, slide: 7)),
