@@ -32,3 +32,27 @@ Debug build output also has `note: Disabling hardened runtime with ad-hoc codesi
 - Opening the project in the Xcode GUI.
 - Window check with a locked or sleeping screen.
 - Whether the launched app took focus.
+
+## Fix round 1
+
+Branch `fix/p0.0-review`, 2026-12-22. Not committed, not pushed.
+
+### Changed
+- `scripts/check-app.sh` (R1): before `open`, fails with `the built app is already running, quit it first` if any process matches the binary path.
+- `Packages/PresenterCore/Tests/PresenterCoreTests/ImportGuardTests.swift` (R2): comments are replaced by line breaks before matching, and a backtick before the module name is accepted. Added the four reported spellings, two rows showing that a `/*` inside a line comment or a string does not hide a later import, and one assertion that an `import` inside a block comment is now ignored.
+- `.gitignore` (S1): added `.env.*`, `*.p8`, `*.pem`, `*.key`.
+
+R3 left as is (triaged as skip).
+
+### Run
+| Check | Result |
+|---|---|
+| Four new rows, before the scanner change | 4 issues, one per row |
+| `scripts/test.sh` | exit 0, `All 6 packages passed`, no issues |
+| `scripts/check-app.sh`, nothing running | exit 0, `window: 900 x 450`, `OK`; `pgrep` afterwards found nothing |
+| `scripts/check-app.sh` with a copy started by hand | exit 1, `FAIL: the built app is already running, quit it first`; the copy was still alive, then quit; nothing left |
+| `git check-ignore -v AuthKey_X.p8 a.pem a.key .env.local` | all four ignored |
+
+### Not verified
+- The original failure (old copy running plus a new build that crashes at launch) was not reproduced with the real app.
+- The scanner is a pattern match, not a parser. By reasoning, not tested: an import following a nested block comment on the same line would still be missed.
