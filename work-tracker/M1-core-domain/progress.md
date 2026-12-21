@@ -1,3 +1,5 @@
 # Progress
 
 - 2026-12-22: folder created. Waiting for P0.0 packages.
+- 2026-12-22: planner (Opus medium) wrote spec.md: 13 states × 18 events table, nine units. Read by me: Design, Contracts, State table, Edge cases, Risks, Test plan, Questions, Not verified; the per-unit code blocks are checked unit by unit through the coder's run and my re-run. Not re-run by me: the planner's scratch prototype (deleted). Questions 1–9 flagged in a GitHub issue; defaults built. Starting U1 models (Sonnet low) on `feat/m1-1-models`.
+- 2026-12-22: U1 accepted after 1 round. Re-ran myself: `swift test` exit 0, 9 tests (itemAfterAnchor 5, endPolicy 2, normalized 7, codableRoundTrip 2, itemIDEncodesAsPlainString), no warnings; coverage Item.swift 13/13, Show.swift 27/27 lines; read both source files and the tests. Pull request opened. Starting U2 state/event/effect types (Sonnet low) on `feat/m1-2-state-types`. Review plan: one review over the whole M1 diff after the last unit; fixes go in a follow-up pull request on top of the stack.
