@@ -1,0 +1,41 @@
+@testable import PresenterCore
+
+/// Columns of the spec's state table, built by sending events through the reducer.
+enum Column: String, CaseIterable, Sendable {
+    case N, L, S, T, TL, P, E, X
+
+    var state: ShowState {
+        let fresh = ShowState(show: .fixture)
+        switch self {
+        case .N: return fresh
+        case .L: return fresh.after(.command(.goLoop)).started()
+        case .S: return fresh.after(.command(.goSituational)).started()
+        case .T: return Column.L.state.after(.command(.goNextInQueue))
+        case .TL: return Column.P.state.after(.command(.goLoop))
+        case .P: return Column.T.state.started().positionChanged(4)
+        case .E: return Column.P.state.positionChanged(10, isAtEnd: true)
+        // There is no end guard yet, so `ended` alone gives the column.
+        case .X: return Column.E.state.player(.ended)
+        }
+    }
+}
+
+extension ShowState {
+    /// The one way tests run the reducer, so later effects can be filtered in one place.
+    func step(_ event: ShowEvent) -> ShowStep { ShowReducer.reduce(self, event) }
+
+    func after(_ event: ShowEvent) -> ShowState { step(event).state }
+
+    /// An event from the current player. With nothing on, the id is one that was never used.
+    func player(_ event: PlayerEvent) -> ShowState { after(.player(currentID, event)) }
+
+    func started() -> ShowState { player(.started(Position(slide: playback?.position.slide ?? 1, count: 10))) }
+
+    func positionChanged(_ slide: Int, isAtEnd: Bool = false) -> ShowState {
+        player(.positionChanged(Position(slide: slide, count: 10, isAtEnd: isAtEnd)))
+    }
+
+    func failed() -> ShowState { player(.failed(reason: "boom")) }
+
+    var currentID: PlaybackID { playback?.id ?? PlaybackID(1) }
+}
