@@ -19,6 +19,7 @@ extension ShowDraft {
             guard let (source, item) = resolve(id) else { return refuse(.unknownItem(id)) }
             go(source, item, slide: max(1, slide))
         case .freeze: toggleFreeze()
+        case .confirmEnd: confirmEnd()
         }
     }
 
