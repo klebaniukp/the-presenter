@@ -1,0 +1,4 @@
+# Progress
+
+- 2026-12-22: folder created. Planner started (Opus low).
+- 2026-12-22: planner (Opus low) wrote spec.md; neither app was launched (planner's `pgrep` before and after; mine too). Re-checked by me in the `sdef` output of both installed apps: PowerPoint `slide show settings` has 12 properties, none about a monitor, and includes `show with presenter`; `go to next slide`/`go to previous slide` take a `slide show view`, `go to slide` takes a `view`; no term containing "click" other than advance/trigger settings; `swap displays` exists only for a `presenter tool`; Keynote `playing` is `hidden="yes"`; Keynote has no term containing display, window or screen. Not re-checked by me: the rest of the dictionary tables. Live-run questions and the display finding flagged in https://github.com/klebaniukp/the-presenter/issues/13. Starting U1 EngineKit (Opus medium).
