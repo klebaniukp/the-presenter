@@ -1,0 +1,20 @@
+.DS_Store
+# Xcode
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+# Swift Package Manager
+.build/
+.swiftpm/
+Package.resolved
+# Claude Code local state
+.claude/settings.local.json
+.claude/worktrees/
+# Secrets and signing
+*.p12
+*.cer
+*.mobileprovision
+*.provisionprofile
+.env
