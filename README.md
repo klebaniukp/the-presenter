@@ -5,6 +5,7 @@ Native macOS stage-playback app for live events: loop / situational / queued spe
 - `CLAUDE.md` — project guide and settled decisions (read by Claude Code automatically)
 - `docs/WORK_PLAN.md` — phases, milestones, acceptance criteria
 - `docs/discovery/` — research behind the decisions (00 = one-page summary)
+- [`docs/SHOW_COMPUTER.md`](docs/SHOW_COMPUTER.md) — preparing a show computer: which fonts it has, and installing Aptos
 
 - `work-tracker/` — per-task plans, decisions, progress and agent reports
 

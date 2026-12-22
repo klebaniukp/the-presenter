@@ -266,6 +266,57 @@ struct PPTXInspectorTests {
         #expect(try facts(renamed).hasMacros)
     }
 
+    // MARK: Names that are told apart by their bytes
+
+    // To `String.split` a "/" followed by a combining mark is one `Character` and no "/", and so is a "prepend"
+    // character followed by "/". The archive and PowerPoint see a "/" there.
+
+    @Test func targetsWithAMarkAfterASlashAreResolvedByBytes() {
+        let slide = "ppt/slides/slide1.xml"
+        #expect(PPTXInspector.partNames(of: "../\u{301}a.xml", from: slide)?.first == "ppt/\u{301}a.xml")
+        #expect(PPTXInspector.partNames(of: "..\u{301}/a.xml", from: slide)?.first == "ppt/slides/..\u{301}/a.xml")
+        #expect(PPTXInspector.partNames(of: "../../../\u{301}a.xml", from: slide) == nil)
+    }
+
+    @Test(arguments: ["ppt/activeX/\u{301}a.xml", "ppt\u{600}/vbaProject.bin", "ppt/x\u{600}/activeX/a.xml"])
+    func macrosAreFoundBehindAMark(name: String) throws {
+        var deck = Deck()
+        deck[name] = "<a/>"
+        #expect(try facts(deck).hasMacros)
+    }
+
+    @Test func theTypeOfARelationshipIsItsLastStepByBytes() throws {
+        var deck = Deck()
+        deck["ppt/code.bin"] = "code"
+        deck["ppt/_rels/presentation.xml.rels"] = deck["ppt/_rels/presentation.xml.rels"].replacingOccurrences(
+            of: "</Relationships>", with: "<Relationship Id=\"rIdCode\" Type=\"urn:x\u{600}/vbaProject\" "
+                + "Target=\"code.bin\"/></Relationships>")
+        #expect(try facts(deck).hasMacros)
+    }
+
+    @Test func aSlideWhosePartNameBeginsWithAMarkHasItsRelationships() throws {
+        let deck = Deck([Slide("\u{301}slide1.xml", relationships: [.external("rId3", "hyperlink")])])
+        #expect(try facts(deck).externalLinks == [.hyperlink: [1]])
+    }
+
+    @Test(arguments: ["\u{301}chart1.xml", "chart\u{600}"])
+    func aLinkOnAPartWithSuchANameIsFound(name: String) throws {
+        var deck = Deck([Slide("slide1.xml", relationships: [Relationship("rId5", "chart", "../charts/\(name)")])])
+        deck["ppt/charts/\(name)"] = deck.part("p:chart", "")
+        deck["ppt/charts/_rels/\(name).rels"] = deck.relationships([.external("rId1", "oleObject")])
+        #expect(try facts(deck).externalLinks == [.other: [1]])
+    }
+
+    /// Neither a folder of the archive is a part, nor has it relationships.
+    @Test func aFolderBehindAPrependCharacterIsNoPart() throws {
+        var deck = Deck([Slide("slide1.xml", relationships: [Relationship("rId5", "video", "../media/x\u{600}/")])])
+        deck["ppt/media/x\u{600}/"] = ""
+        deck["ppt/media/x\u{600}/_rels/.rels"] = deck.relationships([.external("rId1", "image")])
+        let read = try facts(deck)
+        #expect(read.media.isEmpty)
+        #expect(read.externalLinks.isEmpty)
+    }
+
     // MARK: Video places
 
     @Test func alternateContentCountsOnce() throws {
