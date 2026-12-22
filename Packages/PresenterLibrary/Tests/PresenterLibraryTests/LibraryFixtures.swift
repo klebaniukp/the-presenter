@@ -51,10 +51,12 @@ final class LibraryPlace: Sendable {
     }
 
     func open(root: URL? = nil, limits: LibraryLimits = LibraryLimits(), copier: FileCopier.System = .init(),
+              processor: (any EntryProcessing)? = nil,
               step: @escaping @Sendable (LibrarySystem.Step) -> Void = { _ in }) async throws(LibraryError) -> Library {
         var system = LibrarySystem(copier: copier, step: step)
         system.copier.freeSpace = { _ in .max }
-        return try await Library.open(root: root ?? self.root, limits: limits, processor: fake, abandoned: abandoned, system: system)
+        return try await Library.open(root: root ?? self.root, limits: limits, processor: processor ?? fake,
+                                      abandoned: abandoned, system: system)
     }
 
     @discardableResult
@@ -224,12 +226,12 @@ extension Library {
 
     /// Waits until the entry is in this state.
     @discardableResult
-    func reaches(_ processing: LibraryEntry.Processing, _ id: LibraryID,
+    func reaches(_ processing: LibraryEntry.Processing, _ id: LibraryID, within seconds: Int = 5,
                  sourceLocation: SourceLocation = #_sourceLocation) async throws -> LibraryEntry {
-        let end = ContinuousClock.now + .seconds(5)
+        let end = ContinuousClock.now + .seconds(seconds)
         while true {
             if let entry = entry(id: id), entry.processing == processing { return entry }
-            guard ContinuousClock.now < end else { throw TestFailure("not \(processing) in 5 s", sourceLocation) }
+            guard ContinuousClock.now < end else { throw TestFailure("not \(processing) in \(seconds) s", sourceLocation) }
             try await Task.sleep(for: .milliseconds(2))
         }
     }

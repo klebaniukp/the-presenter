@@ -14,7 +14,7 @@ private let macFonts = FontCatalogue(folders: [])
 private let cannotBePlayed = "This video cannot be played. Convert it to H.264 (MP4)."
 
 /// A deck in which every font is one that macOS has, with these slides.
-private func deck(_ slides: [Slide] = [Slide("slide1.xml")], presentation: String = "") -> Deck {
+func deck(_ slides: [TestPPTX.Slide] = [.init("slide1.xml")], presentation: String = "") -> TestPPTX {
     var deck = Deck(slides, presentation: presentation)
     deck["ppt/theme/theme1.xml"] = deck.theme(major: "Helvetica", minor: "Arial")
     return deck
