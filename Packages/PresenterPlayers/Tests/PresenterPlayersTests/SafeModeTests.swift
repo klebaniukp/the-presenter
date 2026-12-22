@@ -58,6 +58,12 @@ private struct Fixture {
         return file
     }
 
+    /// Opens, but never gives a frame.
+    func clipWithoutFrames(_ name: String) async throws {
+        let whole = try await movies.counting(frames: 15, layout: .indexFirst)
+        try FileManager.default.copyItem(at: try movies.truncatedBeforeTheFirstFrame(whole), to: deck.appendingPathComponent(name))
+    }
+
     func audio(_ name: String) throws {
         try FileManager.default.copyItem(at: try movies.audioOnly(), to: deck.appendingPathComponent(name))
     }
@@ -206,6 +212,55 @@ private enum Size: CaseIterable { case narrower, wider }
 
 @MainActor @Suite(.serialized, .timeLimit(.minutes(1))) struct SafeModeTests {
     // MARK: Manifest
+
+    /// Version 1 as it is on disk, keys sorted. Changing this text changes the format.
+    private static let versionOneJSON = #"{"slides":[{"image":"0001.jpg","notes":"say hello","overlays":[{"height":0.5,"loops":true,"video":"clip.mov","width":0.25,"x":0.125,"y":0.75},{"height":1,"video":"clip.mov","width":1,"x":0,"y":0}]},{"image":"0002.jpg"}],"version":1}"#
+
+    private static let versionOne = SafeModeManifest(slides: [
+        .init(image: "0001.jpg", notes: "say hello", overlays: [
+            .init(video: "clip.mov", x: 0.125, y: 0.75, width: 0.25, height: 0.5, loops: true),
+            .init(video: "clip.mov", x: 0, y: 0, width: 1, height: 1),
+        ]),
+        .init(image: "0002.jpg"),
+    ])
+
+    private static func encoded(_ manifest: SafeModeManifest) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try encoder.encode(manifest)
+    }
+
+    @Test func versionOneJSONIsReadAndWrittenAsItWas() throws {
+        let decoded = try JSONDecoder().decode(SafeModeManifest.self, from: Data(Self.versionOneJSON.utf8))
+        #expect(decoded == Self.versionOne)
+        #expect(String(decoding: try Self.encoded(Self.versionOne), as: UTF8.self) == Self.versionOneJSON)
+    }
+
+    @Test func anEncodedManifestDecodesToTheSameValue() throws {
+        let decoded = try JSONDecoder().decode(SafeModeManifest.self, from: try Self.encoded(Self.versionOne))
+        #expect(decoded == Self.versionOne)
+    }
+
+    @Test func anEncodedManifestIsReadBackAndPlayed() async throws {
+        try await withFixture { fixture in
+            try fixture.image("a.png", .red)
+            try fixture.image("b.png", .green)
+            try await fixture.clip("media/clip.mov")
+            let manifest = SafeModeManifest(slides: [
+                .init(image: "b.png", notes: "say hello"),
+                .init(image: "a.png", overlays: [.init(video: "media/clip.mov", x: 0.1, y: 0.2, width: 0.5, height: 0.4,
+                                                       loops: true)]),
+            ])
+            try Self.encoded(manifest).write(to: fixture.deck.appendingPathComponent(SafeModeManifest.fileName))
+            #expect(SafeModeManifest.read(in: fixture.deck) == manifest)
+            let opened = try await Opened(fixture.deck)
+            #expect(opened.count == 2)
+            expect(await opened.colours(), [.green, .red])
+            #expect(await opened.source.notes(for: 1) == "say hello")
+            #expect(opened.overlays.keys.sorted() == [2])
+            #expect(opened.overlays[2]?.map(\.loops) == [true])
+        }
+    }
 
     @Test func withoutAManifestTheSlidesAreTheImagesInFolderOrder() async throws {
         try await withFixture { fixture in
@@ -479,6 +534,66 @@ private enum Size: CaseIterable { case narrower, wider }
             screen.player.stop()
             #expect(second.rate == 0)
             #expect(screen.videos.count == 1) // the last picture stays, as the slide does
+        }
+    }
+
+    @Test func aSlideStartsItsVideosOneByOneUpToALimit() async throws {
+        try await withFixture { fixture in
+            try await fixture.clip("media/clip.mov")
+            try fixture.image("1.png")
+            let clip = video("media/clip.mov", loops: true)
+            let limit = VideoOverlays.limit
+            try fixture.manifest([slide("1.png", Array(repeating: clip, count: limit + 3)), slide("1.png", Array(repeating: clip, count: limit))])
+            let overlays = VideoOverlays(), root = CALayer()
+            overlays.slides = try await Opened(fixture.deck).overlays
+            overlays.setMuted(true)
+            func playing() -> Int { (root.sublayers ?? []).count { ($0 as? AVPlayerLayer)?.player?.rate == 1 } }
+
+            for (page, leftOut) in [(1, 3), (2, 0)] {
+                overlays.show(page: page, on: root, imageRect: CGRect(x: 0, y: 0, width: 200, height: 100))
+                #expect(overlays.leftOut == leftOut)
+                #expect(root.sublayers?.count == 1) // the call itself starts only one
+                try await until("all that may play") {
+                    let shown = root.sublayers?.count ?? 0
+                    #expect(shown <= playing() + 1) // the next one waits for the one before
+                    return playing() == limit
+                }
+                // Time for one too many to be added: another slide's first video starts meanwhile.
+                let meanwhile = VideoOverlays(), other = CALayer()
+                meanwhile.slides = overlays.slides
+                meanwhile.setMuted(true)
+                meanwhile.show(page: 2, on: other, imageRect: .zero)
+                try await until("another slide's second video") { other.sublayers?.count == 2 }
+                meanwhile.stop()
+                #expect(root.sublayers?.count == limit)
+            }
+
+            // Leaving a slide while its videos are still being started: none comes later.
+            overlays.show(page: 1, on: root, imageRect: .zero)
+            overlays.show(page: 3, on: root, imageRect: .zero)
+            #expect(root.sublayers?.isEmpty != false && overlays.leftOut == 0)
+            let other = CALayer()
+            let more = VideoOverlays()
+            more.slides = overlays.slides
+            more.setMuted(true)
+            more.show(page: 2, on: other, imageRect: .zero)
+            try await until("another slide's videos") { other.sublayers?.count == limit }
+            #expect(root.sublayers?.isEmpty != false)
+            more.stop()
+        }
+    }
+
+    @Test func aSilentVideoDoesNotHoldTheOthersBack() async throws {
+        try await withFixture { fixture in
+            try fixture.image("1.png")
+            try await fixture.clip("media/clip.mov")
+            try await fixture.clipWithoutFrames("media/silent.mov")
+            try fixture.manifest([slide("1.png", [video("media/silent.mov"), video("media/clip.mov", loops: true)])])
+            let screen = Screen(fixture.deck)
+            try await screen.started()
+            try await until("the second") { screen.videos.last?.player?.rate == 1 }
+            #expect(screen.videos.count == 2 && screen.videos.first?.player == nil) // still waiting for the first
+            screen.player.stop()
         }
     }
 

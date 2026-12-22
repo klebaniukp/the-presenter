@@ -68,3 +68,82 @@ Mutations of `VideoPlayer.swift`, each restored (SHA-256 `3fc65bf1...` before an
 - Long, 4K, HEVC, ProRes, HDR and variable-rate files; stills from HDR formats; other transforms than one quarter turn clockwise.
 - macOS 14 and 15.
 - Whether the Mac's display sleeps during playback: `AVPlayer` does not prevent it by default on macOS (`AVPlayer.h`), and this unit does not change that. M2 should, for all formats.
+
+# Fix round (review)
+
+2026-12-22, on `feat/m4-9-review-video`. V1 to V4 are fixed; not committed. Changed: `VideoPlayer.swift`, `VideoView.swift`, `VideoOverlays.swift`, `VideoPlayerTests.swift`, `TestMovie.swift`, `SafeModeTests.swift`.
+
+## V1: a picture that starts late
+
+**The reviewer's outline was not used, because it breaks the guarantee.** Drawn through Core Animation (`CARenderer`), the layer of such a clip is empty until its first frame is due, although `isReadyForDisplay` is true. `started` would have uncovered nothing for up to 0.5 s.
+
+- **Start at the picture.** The track's first non-empty segment says when the picture begins. Playing once seeks there; a loop uses only the range from there to the end, so no blank moment comes back at the loop point. **Consequence:** sound before the first picture is not heard. For the usual few hundredths of a second that does not matter; a film with seconds of sound over black would lose them.
+- **The buffer stays required**, so ready still means a frame of this item.
+- **Found on the way: a restarted loop went black** for some 10 ms or more and could report ready while black. Every preparation now gets its own `AVQueuePlayer` and layer; the old picture stays on the view until the new one is there.
+- **Found on the way: the layer says ready before it draws.** With sound, the view did not yet draw the first frame in 26 of 40 starts and 40 of 40 loop restarts. The player now needs seven ready answers in a row, 5 ms or more apart: none wrong in 160 starts and 160 restarts, half of them with ten CPU-bound processes running. Cost: about 30 ms behind the curtain; nothing for a preloaded video that plays once.
+- Going back in a video that plays once now pauses during the seek, so it answers with the first frame and not a later one.
+- **`currentFrame()`** is nil until `started`. After that it is never nil, unless the pixel format cannot be converted: while the player has no buffer it returns the picture the view still holds.
+- Thumbnails had the same fault (an error for leads of 0.1 s and more) and now ask for the first frame's time.
+- `mediaTime` counts from the clip's beginning, so such a video starts at, say, 0.1 s.
+
+Files made with ffmpeg (transport stream copied to MP4, sound 0.05 s ahead, B-frames with and without edit list, fragmented, cut, sound longer than picture) all start, once and looped, in 0.04 to 0.18 s. That was a one-time probe, before the seven answers were added; the clips in the tests are generated.
+
+## V2: references to other files
+
+All references are forbidden, for playback and thumbnails, and any track that is not self-contained is refused at once with "video is only a link to another file" (`PlayerError.other`, no path). The test writes a reference movie with `AVMutableMovie.writeHeader`, and first checks that AVFoundation's defaults do read it. A fragmented MP4 (`movieFragmentInterval`; the test checks for `moof`) plays once and looped.
+
+## V3: size of a still
+
+A still that has to be drawn is at most 4096 per side, scaled down in proportion. Tested with frames of 64 x 64 whose header scales them 250 times in both or one direction. An upright frame larger than 4096 is still returned as decoded, because nothing is drawn for it.
+
+## V4: many videos on one slide
+
+Longest main-thread stall in ms, debug build, 0.5 s clips of 64 x 64 and 10 s clips of 1080p, looped and once, 3 to 5 runs each:
+
+| Videos | All together (before) | One after the other |
+|---|---|---|
+| 4 | 18 to 66 | 7 to 79 |
+| 8 | 28 to 360 | 4 to 56, once 276 |
+| 10 | 44 to 475 | 5 to 83, and 295 and 384 |
+| 20 | 128 to 2022 | not measured |
+
+The last column mixes two rounds: 4 and 8 are with the final code, 10 is from before the seven answers were added.
+
+- Each video starts when the one before it plays or has failed, or after 0.25 s if it stays silent.
+- **Limit: 8 per slide.** The rest is not played, logged as a count, and readable as `VideoOverlays.leftOut`.
+- **An ordinary deck should not reach it** (reasoned, no real decks checked): it takes nine videos on one slide, such as a video wall. The operator sees nothing on screen when it happens; M7's preflight should say it.
+- Eight 1080p videos are all visible after 0.65 to 0.81 s, against 0.32 to 0.59 s when started together.
+
+## Checks
+
+| Check | Result |
+|---|---|
+| `swift build --package-path Packages/PresenterPlayers` | `Build complete!`, no warnings; test build the same |
+| `swift test --package-path Packages/PresenterPlayers`, five in a row | exit 0 each, `107 tests in 8 suites passed` (100 before); 20.822, 20.769, 20.880, 20.810, 20.782 s |
+| The same with ten CPU-bound processes, five times | exit 0 each, 21.7 to 22.1 s |
+| `grep -rn "try!\|fatalError\|as!" Packages/PresenterPlayers/Sources` | empty |
+| Temporary folders, leftover processes | none; two folders from probes that were stopped by hand were deleted |
+
+**The video suite is over the spec's 15 s** (20.8 s): the late-picture and drawing tests need real playing time.
+
+Two of the new tests failed at times on the way and were corrected: one compared a clock reading under load, one looked at the view before Core Animation had taken the player's changes over. The runs above are after that.
+
+| Fix reverted | Failing test |
+|---|---|
+| V1 start offset | `aVideoWhosePictureStartsLateStartsWithIt`, all 8 cases |
+| V1 old loop kept on the view | `theViewDrawsTheFirstFrameWhenThePlayerSaysSo` |
+| V1 seven answers | the same test, **but only in 2 of 4 runs**: the fault depends on timing |
+| V2 self-contained check; V2 restrictions | `aMovieThatOnlyPointsAtAnotherFileIsRefusedAtOnce`, each |
+| V3 cap | `aStillIsNeverHuge`, all 3 cases |
+| V4 limit; V4 one by one | `aSlideStartsItsVideosOneByOneUpToALimit`, each |
+| V4 silent video | `aSilentVideoDoesNotHoldTheOthersBack` |
+
+Sources restored byte-identical after each (SHA-256 compared).
+
+## Not verified
+
+- A real display, and sound by ear. `CARenderer` shows what Core Animation composes, not what a projector gets. The drawing test is skipped on a machine without Metal.
+- That seven answers are enough on slower Macs, with 4K or HEVC, or on macOS 14 and 15.
+- Files whose picture starts seconds late, and gaps in the middle of a video track.
+- Stalls in a release build, and with overlays of mixed sizes or 4K.
+- Pausing during the seek and the log line for left-out videos have no test of their own.
