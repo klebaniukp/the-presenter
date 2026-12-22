@@ -57,7 +57,7 @@ The PDF copy depends on `pdfNotes`: drawn with the wrong setting it would show s
   items/<LIBRARY-UUID>/
     item.json                        the record; replaced atomically
     deck-<first 8 of uuid>.<ext>     file kinds (.pptx, .pdf, .mov ...)
-    deck-<first 8 of uuid>/          images: 0001.jpg, 0002.png ...
+    deck-<first 8 of uuid>/          images, also a single one (C7): 0001.jpg, 0002.png ...
     deck-<first 8 of uuid>.key/      a Keynote package folder, inner names kept
     assets-<n>/safe/                 manifest.json, 0001.jpg ...
     assets-<n>/thumbs/               0001.jpg ... longest side 480
@@ -80,8 +80,8 @@ The PDF copy depends on `pdfNotes`: drawn with the wrong setting it would show s
 
 1. **Look.** Refuse a symbolic link, a Finder alias, anything not a regular file or folder, an unsupported type, a source inside the library, or a size over the limit. Kind comes from the extension, see below.
 2. **Room.** Free space (`volumeAvailableCapacityForImportantUsage`) must be at least source size plus 2 GB.
-3. **Copy** into `staging/<uuid>/` in 1 MB pieces, hashing the same bytes. Resolve the parent folder once, then open with `O_RDONLY | O_NONBLOCK | O_NOFOLLOW_ANY | O_CLOEXEC` and check with `fstat` that it is a regular file. Destination: `O_CREAT | O_EXCL | O_NOFOLLOW`. Never copy more than the size seen at the start; compare size and modification time again at the end. Permissions and extended attributes are not copied.
-4. **Duplicate?** If an entry has the checksum, delete the staging folder and return `.duplicate(entry)`.
+3. **Copy** into `staging/<uuid>/` in 1 MB pieces, hashing the same bytes. Resolve the parent folder once, then open with `O_RDONLY | O_NONBLOCK | O_NOFOLLOW_ANY | O_CLOEXEC` and check with `fstat` that it is a regular file. Destination: `O_CREAT | O_EXCL | O_NOFOLLOW`. Never copy more than the size seen at the start; look at the whole source again at the end and compare names, sizes and times (C7). Permissions and extended attributes are not copied.
+4. **Duplicate?** If an entry has the checksum **and the kind** (C10), delete the staging folder and return `.duplicate(entry)`.
 5. **Commit.** Write `item.json` into the staging folder, `fsync` files and folder, then `renamex_np(…, RENAME_EXCL)` to `items/<uuid>`. Steps 4 and 5 run in the actor without suspension, so two imports of one file cannot both commit.
 6. **Process.** Save `attempts + 1`, then check the file and make assets in a new staging folder.
 7. **Publish.** Rename that folder to `assets-<n>`, then replace `item.json` (`done`, `attempts` 0).
@@ -179,6 +179,7 @@ public struct PPTXOutline: Equatable, Sendable {
 public enum PPTXInspector { public static func outline(of url: URL) async throws -> PPTXOutline }
 ```
 
+**For M8 and M9 (C10):** right after `open`, and before the stage starts, map every item of a restored show through `refresh` with the entry of the same `libraryPath`; a saved item may name an asset folder that `open` has deleted. Keep reading each `changes()` stream.
 **For M8:** on `.changed(entry)`, map every item of the show through `entry.refresh`, and send one `.showEdited` if something differs. Path, kind and `pdfNotes` decide whether the coordinator keeps a preload (verified), so a new badge does not discard it. Before `remove`, check that no item of the show has the entry's `libraryPath`; the library does not know the show. Open one `Library` per app run.
 **For M9:** order at launch is open, restore the show, start the stage, then `resumeUnfinished()`. If `open` throws, build `OwnPlayerFactory` with the same root anyway: playing needs no lock.
 
@@ -188,7 +189,7 @@ public enum PPTXInspector { public static func outline(of url: URL) async throws
 - Copying, ZIP and XML run on their own utility queues through `runBlocking(stall:)`: one continuation, resumed once under an `OSAllocatedUnfairLock` (`Mutex` needs macOS 15), a cancel flag read between pieces, and a time of last progress for the watchdog.
 - `withDeadline(seconds:)` does the same for AVFoundation and player calls: when time is up the caller goes on and the late answer is dropped. A structured task group must not be used, since it would wait for the hung child.
 - After 3 abandoned threads in one run, new checks end with red `check.timeout` without starting.
-- Players live on the main actor, but drawing does not. Pages are requested one at a time, and JPEGs are written off the main actor. Tests assert that the main actor is never held over 50 ms during a 100-page import.
+- Players live on the main actor, but drawing does not. Pages are requested one at a time, and JPEGs are written off the main actor. Goal: the main actor is never held over 50 ms during a 100-page import; the test allows 250 ms and asserts that no file is written on the main thread (C13).
 - Entry progress is sent at most 4 times a second.
 
 ## Preflight
@@ -199,7 +200,7 @@ public enum PPTXInspector { public static func outline(of url: URL) async throws
 
 | Id | Severity | Text (slide numbers are appended where known) | Detected by | Proof |
 |---|---|---|---|---|
-| `file.damaged` | red | The file is damaged or is not what its name says. | First bytes, ZIP structure, player error | fixture |
+| `file.damaged` | red | The file is damaged or is not what its name says. For a PPTX: The deck is damaged or was saved in an unusual way. Open it in PowerPoint and save it again. (C9) | First bytes, ZIP structure, player error | fixture |
 | `file.password` | red | The file needs a password. Ask the speaker for an unlocked copy. | PDF: player error | fixture |
 | `check.timeout` | red | Checking this file took too long. Test it before the show. | Deadline | fake |
 | `check.crashed` | red | Checking this file stopped the app twice. Do not use it without a test. | `attempts` | fixture |
@@ -209,7 +210,7 @@ public enum PPTXInspector { public static func outline(of url: URL) async throws
 | `pdf.wide` | amber | The pages are very wide and may show speaker notes. Choose where the notes are. | Over half of the pages at least 2.3 : 1 and `pdfNotes` nil | fixture |
 | `pdf.blank` | amber | Every page is white. The file may be damaged. | All thumbnails white | fixture |
 | `pdf.comments` | note | Comments in the PDF are shown only as speaker notes. | `notes(for:)` with `pdfNotes` nil | fixture |
-| `image.truncated` | amber | An image is incomplete and may be partly grey. | File structure, see API facts | fixture |
+| `image.truncated` | amber | An image is incomplete and may be partly grey. | File structure, see API facts. A cut TIFF or GIF is `file.damaged` (C8) | fixture |
 | `image.huge` | amber | An image is very large and may appear late. | Over 100 megapixels (the player refuses over 200) | header fixture |
 | `image.animated` | amber | Only the first picture of an animated image is shown. | `CGImageSourceGetCount > 1` | fixture |
 | `video.unplayable` | red | This video cannot be played. Convert it to H.264 (MP4). | Not playable, no enabled video track, no duration | fixture |
@@ -218,30 +219,31 @@ public enum PPTXInspector { public static func outline(of url: URL) async throws
 | `video.truncated` | red | The video is incomplete and will stop early. | A top-level box ends after the end of the file | fixture |
 | `video.sound-first` | amber | The sound starts before the picture; that part will not be heard. | First frame over 0.1 s after the sound | fixture |
 | `video.heavy` | amber | This Mac may not play this video smoothly. | Over 4096 × 2304, over 60 frames a second, or no hardware decoder and over 1920 × 1080 | logic only |
-| `video.hevc` | note | The video uses HEVC. It plays here but may not on other computers. | Format `hvc1`, `hev1` | fixture |
+| `video.hevc` | note | The video uses HEVC. It plays here but may not on other computers. | Format `hvc1` in a playable video. A `hev1` file is not playable on macOS 26.7 and gives `video.unplayable` (C8) | fixture |
 | `pptx.locked-or-old` | red | The deck has a password or is an old file with a new name. Ask for an unlocked .pptx. | OLE header (`D0CF11E0`) in a `.pptx`-type file | header fixture |
 | `pptx.old-format` | amber | Old .ppt files cannot be checked. Save it as .pptx. | OLE header in `.ppt`, `.pps` | header fixture |
-| `pptx.suspicious` | red | The file is built in an unusual way and was not checked further. | A ZIP, XML or path rule below is broken | fixture |
+| `pptx.suspicious` | red | The deck is built in an unusual way and was not checked. Open it in PowerPoint and save it again. (C9) | A ZIP, XML or path rule below is broken | fixture |
+| `pptx.partly-checked` (C11) | amber | The deck is too large to be checked fully. Test it before the show. | A size limit for XML, slides, or the time or number of embedded videos is reached; `isComplete` false | fixture |
 | `pptx.empty` | red | The deck has no visible slides. | Outline | fixture |
 | `pptx.font-missing` | amber | These fonts are missing and text may shift: … | Neither installed, with PowerPoint, nor embedded | fixture, fake catalogue |
 | `pptx.font-embedded` | note | These fonts come from the deck itself: … | `embeddedFontLst`, not installed | fixture |
-| `pptx.media-linked` | red for video and audio, amber for images | Some media are not in the file and will not play. Ask for the deck with media included. | Relationship type video, audio, media or image with `TargetMode="External"` | fixture |
+| `pptx.media-linked` | red for video and audio, amber for images | Some media are not in the file and will not play. Ask for the deck with media included. | Relationship type video, audio, media or image with `TargetMode="External"`; a video whose part is missing (C14) | fixture |
 | `pptx.links` | amber | The deck is linked to other files and PowerPoint may ask to update them. | External relationship of any other type, except `hyperlink` | fixture |
 | `pptx.macros` | amber | The deck contains macros and PowerPoint may ask about them. | `vbaProject.bin` or `activeX` part | fixture |
-| `pptx.video-format` | red | A video in the deck does not play on a Mac. Ask for H.264 (MP4). | Embedded `.wmv`, `.asf`, `.wma`, or ASF header | fixture |
+| `pptx.video-format` | red | A video or sound in the deck does not play on a Mac. Ask for MP4 (H.264, AAC). (C14) | Embedded `.wmv`, `.asf`, `.wma`, or ASF header | fixture |
 | `pptx.video` | as found | On slide N: … | Embedded video through the video checks | fixture |
 | `pptx.many-videos` | amber | In safe mode only 8 videos on a slide are played. | Over 8 on one slide | fixture |
 | `pptx.hidden` | note | N hidden slides are skipped. | `show="0"` | fixture |
 | `keynote.unchecked` | note | Keynote decks can only be checked by Keynote. | Always; `isComplete` false | fixture |
 
-**Not detected:** a PDF whose damaged page tree gives some blank pages, video or scripts inside a PDF, notes above or below a slide, damage inside a video whose structure is intact, fonts used only in charts or diagrams.
+**Not detected:** a cut MPEG-TS video, unusual colour or bit depth (C8), a PDF whose damaged page tree gives some blank pages, video or scripts inside a PDF, notes above or below a slide, damage inside a video whose structure is intact, fonts used only in charts or diagrams.
 
 ### How a PPTX is read
 
 1. Find the main part through `_rels/.rels`, then the slides in `sldIdLst` order through the relationships. Never by file name.
 2. Compare element and relationship types by local name or last path component: Strict files use other namespace addresses.
 3. Skip everything inside `mc:Fallback`, which repeats the content of `mc:Choice`.
-4. Fonts: `latin`, `ea`, `cs`, `sym` and `buFont` typefaces in the slides, the layouts and masters they use, and the major and minor fonts of the theme. Names starting with `+` point to the theme. The theme's per-script `font` list is ignored.
+4. Fonts: `latin`, `ea`, `cs`, `sym` and `buFont` typefaces in the slides, the layouts and masters they use, and the major and minor fonts of the theme. Names starting with `+` point to the theme. The theme's per-script `font` list is ignored, and so are the placeholder names in C11.
 5. Videos: a `pic` with `videoFile` or `media` in its properties; both may name the same file, so count one per picture. Position from `xfrm` through all parent groups (`off`, `ext`, `chOff`, `chExt`), divided by `sldSz`. A zero group size or a missing `xfrm` gives nil.
 6. An embedded video is written to `staging/<uuid>/` under **our** name and an extension from a fixed list, checked, and deleted before the next one.
 
@@ -262,18 +264,19 @@ One `LibraryLimits` struct, injectable in tests. Numbers are reasoned unless a m
 | Drawing one page; opening a file | 20 s; 30 s | Four times the player's own 5 s |
 | All PPTX checks without embedded videos | 60 s | |
 | ZIP entries; central directory | 20,000; 16 MB | |
-| One XML part; all XML read | 32 MB; 512 MB | 28 MB with 2 million elements parsed in 0.45 s (measured) |
+| One XML part; all XML read | 32 MB; **128 MB** (C11) | 2,000 slides are 25 MB; 470 MB took 37 s and up to 500 MB of memory (measured, U7) |
 | Elements per part; nesting | 5 million; 256 | |
-| Embedded video written out | 4 GB each, one at a time, free-space rule applies | |
+| Embedded video written out | 4 GB each, one at a time, free-space rule applies; at most 50 per deck and 300 s together (C14) | One deck must not hold up the queue |
+| ZIP entry name (C9); XML attributes, namespaces, relationships, fonts (C11) | as in `ZipReader` and `LibraryLimits` | Measured or reasoned in the U4 and U7 reports |
 | Declared unpacked size of the archive | red above 20 GB, or above 1 GB and 200 times the file size | PowerPoint would unpack it even though we do not |
 
 **Rules for the ZIP reader and parser (checked by the security review):**
 
-- Trust the central directory only. Refuse: several disks, encryption, methods other than 0 and 8, two names equal when compared without case, names with `..`, a leading `/`, a backslash or NUL, any offset or length outside the file, a local header whose name differs.
+- Trust the central directory only. Refuse: several disks, encryption, methods other than 0 and 8, two names equal when compared without case, names with `..`, a leading `/`, a backslash or NUL, any offset or length outside the file, a local header whose name differs. Also (C9): names that are not UTF-8 or over 1,024 bytes, links, bytes before or after the archive's own structures at its end.
 - All offset arithmetic uses overflow-checked `UInt64`. ZIP64 is supported.
 - Count bytes **as they are inflated** and stop at the smaller of declared size and limit; the declared size is never used to reserve memory. Then compare size and CRC.
 - Read with `FileHandle` or `pread`, not a memory map: a mapped file on a failing disk can crash the process.
-- Any entity declaration stops the parse. `shouldResolveExternalEntities` stays false.
+- Any DOCTYPE is refused before parsing (C11), and any entity declaration stops the parse. `shouldResolveExternalEntities` stays false.
 - A relationship target is resolved in memory and must name an entry of the archive. No archive name ever becomes a path on disk.
 - No `!`, `try!`, unchecked `Int(_:)` of a parsed number, or recursion over file content.
 
@@ -302,7 +305,7 @@ One `LibraryLimits` struct, injectable in tests. Numbers are reasoned unless a m
 | Case | Behaviour |
 |---|---|
 | Same deck wanted twice in the queue | `.duplicate(entry)`; `makeItem()` again gives a second item |
-| Same file under another name | Duplicate; the first title stays |
+| Same file under another name | Duplicate; the first title stays. With an extension of another kind: a new entry (C10) |
 | Import cancelled just after the commit | `.added` is returned; no undo |
 | Name in NFD, with emoji, right-to-left marks or 255 bytes | Only the title is affected |
 | Two names in a Keynote package that collide on this disk | `O_EXCL` fails: `.sourceUnreadable`, nothing kept |
@@ -337,8 +340,9 @@ Accepted when `swift test --package-path <package>` exits 0 for every package to
 | U6 library actor | opus/high | U3 | 3 |
 | U7 PPTX inspector | sonnet/xhigh | U4 | 3 |
 | U8 assets and page checks | sonnet/high | U1, U2 | 3 |
+| F1 shared code, F2 load-sensitive tests | sonnet/medium, sonnet/low | U7, U8 merged; none | 4 |
 | U9 PPTX preflight | sonnet/high | U5, U7 | 4 |
-| U10 wiring, end to end | sonnet/high | all | 5 |
+| U10 wiring, end to end | sonnet/high | F1, F2, U9 | 5 |
 
 **U1.** Owns `SafeModeManifest.swift` in `PresenterPlayers`; adds to `SafeModeTests.swift`. Type, nested types and members public and `Codable`, with public initialisers. Tests: a fixed version 1 JSON still decodes; encode and decode gives the same value; existing tests unchanged.
 
@@ -355,7 +359,7 @@ Tests: golden JSON of record version 1; unknown extra field accepted; newer and 
 
 **U3.** Owns `SourceInspector.swift`, `FileCopier.swift`. Tests: every kind by extension; checksum against a known value; image order 1, 2, 10; link, alias, FIFO, link inside a folder and a package; parent folder reached through a link works; source deleted, cut and grown during the copy (hook between pieces); stall (injected reader); cancel; no space (injected capacity); limits; destination modes; no leftovers after every failure.
 
-**U4.** Owns `ZipReader.swift`; tests `ZipReaderTests.swift`, `TestZip.swift` (a small writer: stored entries, and deflate through `OutputFilter`, with fields that can be falsified). One test compares with an archive made by `/usr/bin/zip`. Tests: every refusal rule; wrong CRC; more data than declared; cut at each structure; ZIP64; 20,001 entries; a bomb stops at the limit with memory growth under 64 MB; 2,000 random mutations of a valid file never trap or exceed 10 s in total.
+**U4.** Owns `ZipReader.swift`; tests `ZipReaderTests.swift`, `TestZip.swift` (a small writer: stored entries, and deflate through `OutputFilter`, with fields that can be falsified). One test compares with an archive made by `/usr/bin/zip`. Tests: every refusal rule; wrong CRC; more data than declared; cut at each structure; ZIP64; 20,001 entries; a bomb stops at the limit with memory growth under 64 MB; 2,000 random mutations of a valid file never trap; the time bound only catches a hang (C13).
 
 **U5.** Owns `ImageCheck.swift`, `VideoCheck.swift`, `BoxWalker.swift`; tests with a trimmed copy of M4's `TestMovie`. `func checkImage(_ url: URL) -> [PreflightIssue]`, `func checkVideo(_ url: URL) async -> [PreflightIssue]`. Open video with `AVAssetReferenceRestrictions.forbidAll`, as M4 does. Tests: every `image.*` and `video.*` row marked fixture; good files give no issue; JPEG with data after its end is not "truncated"; box sizes of 0, 1 and below 8.
 
@@ -365,9 +369,7 @@ Tests: golden JSON of record version 1; unknown extra field accepted; newer and 
 
 **U8.** Owns `AssetWriter.swift`, `PageCheck.swift`. For PDF, images and video: runs the player, writes `safe/` and `thumbs/` in `job.work`, returns page issues. Tell "start page unreadable" from "file unreadable" by `slideCount` being set after `preload()` throws. Always `stop()` the player. Tests: PDF with each notes side (no pixel of the notes half in the JPEG, text in the manifest); the written folder plays in `PagedPlayer.safeMode`; the image kind writes no safe folder; video still; password; damaged; all `pdf.*` and `page.*` rows; page limit; disk limit; cancel; hung page (injected); the main-actor test.
 
-**U9.** Owns `FontCatalogue.swift`, `PPTXCheck.swift`. The catalogue takes a list of font folders, so tests use their own. Tests: every `pptx.*` row; family, display-name and different-case matches; no PowerPoint installed; embedded WMV and reference movie; extracted videos deleted; total deadline.
-
-**U10.** Owns `EntryProcessor.swift` (kind to checks, fills `open(root:)`), `LibraryRunTests.swift`; ticks the finished M7 lines in the work plan with a note on what waits; opens the follow-up issues (font install, transcode, helper process, video inside PDF). Tests: import each kind and play its item through a real `OwnPlayerFactory`, in primary and safe mode; a damaged PDF and a cut image folder; a generated 50 MB PPTX: file checks under 5 s; 5 imports at once; cut the import at each step, reopen, and find either the whole entry or none.
+**U9 and U10** are restated at the end of this file, with the fix units F1 and F2.
 
 After U10: security review on Opus (high) in a fresh context, against "Rules for the ZIP reader and parser", the import pipeline and Risks 1 and 3.
 
@@ -397,3 +399,77 @@ Confirmed as built; later units follow them.
 - **C4.** Sizes are decimal. `LibraryID` is stored as a bare UUID string. `PPTXOutline` is declared in `LibraryTypes.swift`; U7 does not redeclare it.
 - **C5, for U3 to U9.** `runBlocking` returns on cancel or stall while the work may still be running: work checks `probe.isCancelled` before creating each file and calls `progressed()` after each piece. `withDeadline` throws `BlockingError.timedOut`. Detection thresholds (such as the 2 s slow page) go into `LibraryLimits` by the unit that needs them.
 - **C6, for U6.** The rule about three abandoned threads is not enforced yet (`AbandonedWork.shared.count` gives the number); `read(in:)` follows no links; a crash during `write` can leave an `item.json.<uuid>` file behind, which `open` must clean; `library.json` and `defaultRoot` are U6's.
+
+## Changes after U3 to U8 (planner, 2026-12-22)
+
+"Accepted" = stays as built. Evidence is the coders' reports unless marked otherwise; I read the code where a decision rests on it.
+
+- **C7, copier (U3). Accepted.** A single image is a folder with one file, so it can be its own safe-mode copy. Copied files are synced in the copier; the commit syncs only the record and the folders. The end check looks at the whole source again. Known gap, accepted: an overwrite in place that keeps size and time is not noticed. The entry still matches its own checksum, and the checks run on the copy.
+- **C8, media checks (U5). Accepted**, with the `video.hevc` row corrected: `hev1` is `video.unplayable`. One reason wins among reference, protected and unplayable; `video.truncated` may stand beside it. No rows for unusual colour or depth, long duration, or a late first frame without sound, because the player loses nothing there. Images over 100 megapixels are judged by drawing them (U8). A cut MPEG-TS stays undetected.
+- **C9, ZIP reader (U4). Accepted; no new rule.**
+  - Overlapping entries need no check of their own: the known attack counts one block many times, and each count adds to the declared total, which is limited to 20 GB, or 1 GB or 200 times the file. Our reader stops at the declared size. What remains is an archive that **lies** about its sizes and is then opened by PowerPoint. An overlap check would not stop that, and only unpacking everything would; listed for the security review and M6.
+  - Data descriptors and bytes after a deflate stream are not used by the reader, and size and CRC are compared, so they cannot change what it returns.
+  - Non-UTF-8 names and trailing bytes stay refused. Part names in real decks should be plain ASCII (reasoned); trailing bytes from old tools are possible (not verified). The red text therefore says how to repair the file. Look at both with the first ten real decks.
+- **C10, library (U6). Accepted, one change.**
+  - **Change (U10): a duplicate must have the same kind too**, the default in issue 42. `.ppt` and `.pptx` are one kind.
+  - Short record writes on the library's own queue: accepted. It is neither the main thread nor the shared pool.
+  - `LibraryRecord.read(in:)` follows links and only tests use it: removed in F1, so nobody picks it up later.
+  - `resumeUnfinished` takes waiting entries only: accepted. What the operator cancelled waits for `recheck`.
+  - Unread changes have no limit: accepted. Dropping one could lose a `removed`, an entry sends at most 4 a second, and a stream that is let go ends itself.
+- **C11, PPTX inspector (U7). Accepted, two changes in U9.**
+  - **All XML: 128 MB instead of 512 MB.** That is five times the measured 2,000-slide deck. By proportion the worst case falls from 37 s to about 10 s (reasoned; U9 measures it), which leaves room in the 30 s target.
+  - **Too large is not the same as suspicious.** `totalTooLarge`, `partTooLarge` and `tooManyElements` give amber `pptx.partly-checked`, so an honest giant deck is not called broken. The limit on the declared total still catches bombs, as red.
+  - A target that leaves the archive refuses the whole deck: accepted. A dead target inside it does not.
+  - `MS Shell Dlg`, `MS Shell Dlg 2` and `System Font Regular` are placeholders, not fonts to install (reasoned): never reported.
+- **C12, assets (U8). Accepted, duplicates removed in F1.** `EntryProcessor` calls `AssetWriter`; no conformance needed. The order and filter of an image folder become **one public function of the players**: if two copies drift apart, issues name the wrong slides. Unreadable slides are written black, so numbers hold. The serialized suite stays. Of the three untested branches, F1 covers the video that is too slow and hanging notes; the hanging image check stays untested, as it uses the same `offMain` path as the others.
+- **C13, tests under load (issue 51), in F1 and F2.** A time bound in a test only catches a hang; what must hold is asserted by structure.
+  - Stalled source: stall time 2 s instead of 0.3 s, and the test first waits until the read is inside the gate.
+  - ZIP mutations: 60 s instead of 10 s, time printed.
+  - Main actor: 250 ms instead of 50 ms, longest wait printed. The existing check that none of the 201 writes runs on the main thread is the real guard and stays. The 50 ms in "Concurrency" remains the goal for a quiet Mac, read from the printed figure.
+  - Players' fragmented test movie: software encoder, as in the library's `TestMovie`.
+- **C14, gaps found while restating U9.**
+  - Embedded videos had no common limit: now 50 files and 300 s per deck, then `pptx.partly-checked`.
+  - A video that is neither embedded nor linked (`brokenVideoSlides`) is `pptx.media-linked`, red; its text already fits.
+  - Only parts listed as **videos** in the outline go through `checkVideo`; a sound would come back as "unplayable". Sounds are checked by extension only.
+  - Slide numbers and `slideCount` count hidden slides too.
+
+### Units still to build
+
+Same acceptance rules as above. F1, F2 and U9 share no file and can run together; U10 starts when all three are merged.
+
+**F1, shared code instead of copies.** sonnet/medium. Depends on: U7 and U8 merged.
+- Owns, in `PresenterPlayers`: `ImagePageSource.swift` and its tests. In `PresenterLibrary`: `AssetWriter.swift`, `LibraryStore.swift`, `Library.swift`, `LibraryRecord.swift` and the tests `AssetWriterTests.swift`, `LibraryRecordTests.swift`, `ImagePageSourceTests.swift`; other library tests only where a removed name is used.
+- Players: `PagedPlayer.imageFiles(in: URL) throws(PlayerError) -> [URL]`, public and `nonisolated`, is the code `ImagePageSource` runs itself. `AssetWriter.imageFiles` goes.
+- Library: `AssetWriter` uses `FileCopier.freeSpace`. `checkNotStarted`, `assetsNotStored` and `contentReplaced` go; use `.checkTimeout`, `PageCheck.assetsMissing` and `.fileDamaged`. `LibraryRecord.read(in:)` goes; tests decode the data.
+- Tests: public order and filter (1, 2, 10, hidden, text file, link); video player answering `.tooSlow`; notes that hang; the 250 ms bound (C13). No other behaviour changes: all existing tests pass with only renames.
+
+**F2, load-sensitive tests.** sonnet/low. No dependency.
+- Owns `FileCopierTests.swift`, `ZipReaderTests.swift` (library) and `TestMovie.swift` (players). Changes as in C13; no source file.
+- Check: each changed suite 20 times with 12 busy processes beside it, all passing; result in the report. F1 and F2 together close issue 51.
+
+**U9, PPTX preflight.** sonnet/high. Depends on: U5 and U7 merged.
+- Owns `FontCatalogue.swift`, `PPTXCheck.swift`, `FontCatalogueTests.swift`, `PPTXCheckTests.swift`; in `LibraryLimits.swift`: `xmlTotalBytes` 128 MB, `pptxVideos` 50, `pptxVideoSeconds` 300.
+- `struct PPTXCheck { var limits; var fonts; var abandoned; var freeSpace; func check(_ job: ProcessingJob) async throws(CancellationError) -> (report: PreflightReport, slideCount: Int?) }`.
+- Order:
+  1. First bytes. OLE header: `.ppt`, `.pps` give `pptx.old-format` (`isComplete` false), other names `pptx.locked-or-old`; stop.
+  2. In one `runBlocking`: `ZipReader`, then `PPTXInspector.facts`. `tick` checks cancel, reports progress and ends at `pptxSeconds`; time up is `check.timeout`.
+  3. Errors: `notPresentation`, `missingPart`, `damaged`, `wrongChecksum`, `lessThanDeclared`, `unreadable` give `file.damaged` with the PPTX text; the three size errors of C11 give `pptx.partly-checked`; everything else gives `pptx.suspicious`.
+  4. Issues from the facts: fonts, links, macros, hidden, empty, over 8 videos, `listedSlides` above the outline.
+  5. Videos, each part once: `.wmv`, `.asf`, `.wma` or an ASF header give `pptx.video-format` and nothing more. Others are extracted to `job.work` under our name with an extension from `mp4 m4v mov avi mpg mpeg`, passed to `checkVideo`, and deleted at once. Another extension, no free space or a limit reached gives `pptx.partly-checked`. Check cancellation after each `checkVideo`, since a cancelled one returns no issue. Results become `pptx.video`: "On slide N: ...", `slides` empty (C1).
+- Fonts: `FontCatalogue(folders:)` answers `has(name)` by family or display name, ignoring case, from CoreText and from the folders; read once, off the main thread. Default folder: `DFonts` in `/Applications/Microsoft PowerPoint.app`; absent is fine. Skip the placeholders of C11. Clean names with `LibraryTitle.cleaned`, sort them, list at most 10, then "and N more".
+- Tests: every `pptx.*` row and a clean deck that is green without issues; every error of `ZipError`, `XMLScanError` and `PPTXError` mapped (switch without `default`); font matches as above, embedded, no PowerPoint; a font name with control characters; sound not called unplayable; one video on two slides checked once; embedded WMV and reference movie; no extracted file left after success, failure and cancel; total deadline and both video limits lowered. Report the time and memory of a generated deck near 128 MB of XML in a release build.
+
+**U10, wiring and end to end.** sonnet/high. Depends on: F1, F2, U9.
+- Owns `EntryProcessor.swift`, `EntryProcessorTests.swift`, `LibraryRunTests.swift`; in `Library.swift`: `open(root:)` uses `EntryProcessor`, `NoProcessing` goes, `commit` compares the kind; the matching rows in `LibraryTests.swift`; the M7 lines of `docs/WORK_PLAN.md`.
+- `EntryProcessor: EntryProcessing`: PDF, images, video to `AssetWriter`; PowerPoint to `PPTXCheck`, with `safe: .none`, no thumbnails and **no** `assets.missing`, since that copy comes with M6; Keynote: a file must start as a ZIP and a package must not be empty, else `file.damaged`, then `keynote.unchecked` with `isComplete` false; HTML cannot get here and returns an unchecked empty outcome.
+- Tests:
+  - Each kind imported, its item played through a real `OwnPlayerFactory`: primary for PDF, images and video, safe mode for the same three, "format not supported" for PowerPoint and Keynote.
+  - A damaged PDF, a cut picture in a folder, a single image; badge and texts as in the catalogue.
+  - The same bytes as `x.pptx` and `x.pdf` give two entries; the same kind under another name gives a duplicate.
+  - `setPDFNotes` on a wide PDF: new copy without notes in the picture, `pdf.wide` gone, `refresh` gives the new folder.
+  - The import cut at each `LibrarySystem.step`, reopened: a whole entry or none, then `resumeUnfinished()` finishes it with the real processor.
+  - Five imports at once; cancel during a real check.
+  - A generated 50 MB PPTX with stored media: checks print their time and stay under 30 s. The goal in a quiet release build is 5 s; report that figure.
+- Also: tick the finished parts of M7 with a note on what waits, and open the issues for font install, transcode, the helper process, video inside PDF, and archives that lie about their sizes (M6).
+
+Then the security review as described under "Units of work", with C9 and the new limits in its brief.
