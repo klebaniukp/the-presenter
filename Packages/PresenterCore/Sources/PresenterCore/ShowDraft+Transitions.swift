@@ -20,6 +20,7 @@ extension ShowDraft {
         let playback = Playback(id: id, source: source, item: item, mode: mode, position: Position(slide: start),
                                 loaded: item.playerInputs(for: mode))
         state.content = .transitioning(Transition(from: from, to: playback, anchorBefore: anchorBefore))
+        if source == .item { state.interruption = nil } // resumed, or the show has moved on
         if source == .item, state.show.queue.contains(where: { $0.id == item.id }) { state.queueAnchor = item.id }
         if let held = state.preload, held.itemID == item.id {
             // Prepared from something the item no longer is: `start` must not use it.

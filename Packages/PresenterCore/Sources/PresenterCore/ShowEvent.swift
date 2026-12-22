@@ -6,6 +6,7 @@ public enum OperatorCommand: Equatable, Sendable {
     case returnTo(ItemID, slide: Int)
     case freeze
     case confirmEnd
+    case dismissResume // the interrupted deck is not wanted any more
 }
 
 public enum PlayerEvent: Equatable, Sendable {
