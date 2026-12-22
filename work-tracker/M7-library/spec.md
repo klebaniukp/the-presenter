@@ -386,3 +386,14 @@ After U10: security review on Opus (high) in a fresh context, against "Rules for
 4. **Does a red badge block queueing?** Default: no, a warning with one confirmation (built in M8).
 5. **Is about 1.5 MB per PDF page acceptable for the 4K safe-mode copy?** Default: yes.
 6. **Is it all right that Presenter reads the fonts inside the PowerPoint app?** Default: yes, read only; otherwise most decks show amber.
+
+## Changes after U2 (orchestrator, 2026-12-22)
+
+Confirmed as built; later units follow them.
+
+- **C1.** `PreflightReport.result` appends slide numbers to an issue's text, at most 10 and then "and N more"; an issue's own `text` carries none. Issue texts that already name a slide ("On slide N: …") leave `slides` empty.
+- **C2.** A record is also refused if its `id` differs from its folder's name or a count is negative or above 2^53. The path check compares bytes and also refuses `.`, empty parts and NUL.
+- **C3.** Titles are for display only: they keep path separators; bidirectional isolates and line separators are removed; ends are trimmed.
+- **C4.** Sizes are decimal. `LibraryID` is stored as a bare UUID string. `PPTXOutline` is declared in `LibraryTypes.swift`; U7 does not redeclare it.
+- **C5, for U3 to U9.** `runBlocking` returns on cancel or stall while the work may still be running: work checks `probe.isCancelled` before creating each file and calls `progressed()` after each piece. `withDeadline` throws `BlockingError.timedOut`. Detection thresholds (such as the 2 s slow page) go into `LibraryLimits` by the unit that needs them.
+- **C6, for U6.** The rule about three abandoned threads is not enforced yet (`AbandonedWork.shared.count` gives the number); `read(in:)` follows no links; a crash during `write` can leave an `item.json.<uuid>` file behind, which `open` must clean; `library.json` and `defaultRoot` are U6's.
