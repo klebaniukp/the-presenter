@@ -15,7 +15,7 @@ public final class VideoPlayer: StagePlayer {
 
     private let url: URL
     private let videoView: VideoView
-    // For tests.
+    // Safe mode's overlays put it on a layer of their own; tests read it too.
     let player = AVQueuePlayer()
     /// Seconds the first frame may take, once the file is open or the video goes back to the beginning.
     var frameDeadline = 5.0
