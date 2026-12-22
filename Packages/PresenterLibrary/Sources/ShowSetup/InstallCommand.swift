@@ -122,7 +122,7 @@ private enum Outcome: Equatable {
     }
 }
 
-private struct Installer {
+struct Installer {
     let context: SetupContext
     let machine: InstallContext
 
@@ -236,19 +236,18 @@ private struct Installer {
         }
     }
 
-    private func install(_ fonts: [AptosPackage.Font], replaces: Bool) throws(InstallError) -> Int32 {
+    func install(_ fonts: [AptosPackage.Font], replaces: Bool) throws(InstallError) -> Int32 {
         let folder = try openFontFolder()
         defer { close(folder) }
         var providers = postScriptNames(in: [machine.userFontsDirectory, machine.computerFontsDirectory])
         var isIncomplete = false
         for font in fonts {
-            guard case .data(let data) = readFile(font.file, limit: AptosPackage.fontBytes) else {
-                throw .temporaryFolder
-            }
+            let read = readFile(font.file, limit: AptosPackage.fontBytes)
             let other = font.postScriptNames.lazy.compactMap { providers[FontCatalogue.key($0)] }.first
             // The whole of one file, so that an interruption never sees a part of it.
             guard let outcome = machine.interruption.holding({
-                place(data, as: font.name, in: folder, providedBy: other, replaces: replaces)
+                guard case .data(let data) = read else { return Outcome.notWritten }
+                return place(data, as: font.name, in: folder, providedBy: other, replaces: replaces)
             }) else { throw .interrupted }
             if outcome == .installed || outcome == .replaced {
                 for name in font.postScriptNames { providers[FontCatalogue.key(name)] = font.name }
@@ -296,9 +295,19 @@ private struct Installer {
         return found
     }
 
-    /// Puts one font into the folder that is open as `folder`. All names count from it, and none is followed.
+    /// Whether `name` is one file directly in a folder, and not a hidden one ("." and ".." begin with a "." too).
+    /// By bytes, as the file system reads it: a NUL would cut the name short.
+    private static func isPlainName(_ name: String) -> Bool {
+        let bytes = name.utf8
+        return !bytes.isEmpty && bytes.first != UInt8(ascii: ".") && !bytes.contains(UInt8(ascii: "/"))
+            && !bytes.contains(0)
+    }
+
+    /// Puts one font into the folder that is open as `folder`. All names count from it, and none is followed. Only a
+    /// plain name is taken, whatever unpacking gave: with a "/" the calls below would leave the folder.
     private func place(_ data: Data, as name: String, in folder: Int32, providedBy other: String?,
                        replaces: Bool) -> Outcome {
+        guard Self.isPlainName(name) else { return .notWritten }
         var info = stat()
         if fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0 {
             let kind = info.st_mode & S_IFMT

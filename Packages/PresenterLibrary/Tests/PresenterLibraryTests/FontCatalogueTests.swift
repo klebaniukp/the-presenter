@@ -201,3 +201,13 @@ func theSourceFollowsSymbolicLinks(isTheUsersFolderTheLink: Bool) throws {
     }
     #expect(fonts.source(of: nil) == .other)
 }
+
+/// A file name that begins with a combining mark is one `Character` with the "/" before it.
+@Test func aFontFileWhoseNameBeginsWithAMarkHasTheSourceOfItsFolder() throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let user = folder.appendingPathComponent("user", isDirectory: true)
+    let fonts = FontCatalogue(folders: [], userFonts: user, readsInstalled: false)
+    #expect(fonts.source(of: URL(fileURLWithPath: "\(user.path)/\u{301}a.ttf")) == .user)
+    #expect(fonts.source(of: URL(fileURLWithPath: "\(user.path)\u{301}/a.ttf")) == .other)
+}
