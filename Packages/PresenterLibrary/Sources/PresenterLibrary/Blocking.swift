@@ -12,13 +12,21 @@ final class AbandonedWork: Sendable {
     static let shared = AbandonedWork()
 
     private let counts = OSAllocatedUnfairLock(initialState: (abandoned: 0, dropped: 0))
+    private let willAbandon: @Sendable () -> Void
+
+    /// `willAbandon` is for tests: called just before something abandoned is counted.
+    init(willAbandon: @escaping @Sendable () -> Void = {}) { self.willAbandon = willAbandon }
 
     /// Stalls and missed deadlines so far. It never goes down.
     var count: Int { counts.withLock { $0.abandoned } }
     /// Answers that came after their caller had gone on.
     var droppedCount: Int { counts.withLock { $0.dropped } }
 
-    fileprivate func abandon() { counts.withLock { $0.abandoned += 1 } }
+    fileprivate func abandon() {
+        willAbandon()
+        counts.withLock { $0.abandoned += 1 }
+    }
+
     fileprivate func drop() { counts.withLock { $0.dropped += 1 } }
 }
 
@@ -74,8 +82,7 @@ func withDeadline<Value: Sendable>(
         }
     }
     watchdogQueue.asyncAfter(deadline: .now() + seconds) {
-        guard answer.settle(.failure(BlockingError.timedOut)) else { return }
-        abandoned.abandon()
+        guard answer.settle(.failure(BlockingError.timedOut), ifWon: abandoned.abandon) else { return }
         task.cancel()
         LibraryLog.logger.error("call abandoned: no answer within \(seconds) s")
     }
@@ -96,8 +103,7 @@ private func watch<Value: Sendable>(_ answer: Answer<Value>, progress: OSAllocat
         guard !answer.isSettled else { return }
         if progress.withLock({ $0 }) + stall > .now() {
             watch(answer, progress: progress, stall: stall, abandoned: abandoned)
-        } else if answer.settle(.failure(BlockingError.stalled)) {
-            abandoned.abandon()
+        } else if answer.settle(.failure(BlockingError.stalled), ifWon: abandoned.abandon) {
             LibraryLog.logger.error("work abandoned: no progress for \(stall) s")
         }
     }
@@ -123,14 +129,17 @@ private final class Answer<Value: Sendable>: Sendable {
         }
     }
 
-    /// False if it was settled already; `result` is then dropped.
-    func settle(_ result: Result<Value, any Error>) -> Bool {
+    /// False if it was settled already; `result` is then dropped. `ifWon` is called before anyone can see the answer, so
+    /// what it counts is there when the waiter goes on. It must not ask this answer anything.
+    func settle(_ result: Result<Value, any Error>, ifWon: @Sendable () -> Void = {}) -> Bool {
         let (won, waiter) = state.withLock { state -> (Bool, CheckedContinuation<Value, any Error>?) in
             switch state {
             case .open:
+                ifWon()
                 state = .early(result)
                 return (true, nil)
             case .waiting(let waiter):
+                ifWon()
                 state = .delivered
                 return (true, waiter)
             case .early, .delivered:
