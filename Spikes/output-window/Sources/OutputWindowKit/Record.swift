@@ -25,6 +25,8 @@ public struct Record: Codable, Equatable, Sendable {
     public static let medianMsKey = "medianMs"
     /// Key in `numbers`: windows of other apps that were above ours. More than 0 gives a caveat.
     public static let othersAboveKey = "othersAbove"
+    /// Key in `numbers`: the id of the test window, in the record of its making.
+    static let windowKey = "window"
 
     public let time: Date
     public let row: String
@@ -35,12 +37,14 @@ public struct Record: Codable, Equatable, Sendable {
     public let owner: Bool?
     /// Row 8 notes only. It never changes a verdict.
     public let space: Space?
+    /// The exit that closed the window. If a run has two, the later one really ended it.
+    public let fired: Exit?
     public let numbers: [String: Double]
     public let note: String
 
     public init(
         time: Date = Date(), row: String, run: String, condition: Condition, tool: Bool? = nil, owner: Bool? = nil,
-        space: Space? = nil, numbers: [String: Double] = [:], note: String = ""
+        space: Space? = nil, fired: Exit? = nil, numbers: [String: Double] = [:], note: String = ""
     ) {
         self.time = time
         self.row = scrubbed(row)
@@ -49,6 +53,7 @@ public struct Record: Codable, Equatable, Sendable {
         self.tool = tool
         self.owner = owner
         self.space = space
+        self.fired = fired
         self.numbers = Dictionary(numbers.map { (scrubbed($0.key), $0.value) }, uniquingKeysWith: { first, _ in first })
         self.note = scrubbed(note)
     }

@@ -78,3 +78,25 @@ public func ownerNote(
     guard let judged = latest(runs) else { throw run == nil ? .noRun : .unknownRun }
     return Record(row: row, run: judged.run, condition: judged.condition, owner: yes, space: space, note: text)
 }
+
+/// Whether the tool has a result for this row in this run. Without one the owner's answer never counts.
+public func hasResult(row: String, run: String, records: [Record]) -> Bool {
+    records.contains { $0.row == row && $0.run == run && $0.tool != nil }
+}
+
+/// The result record of a `safety` run, made by `note 0` in a new process [C3]. Nil if the run has one
+/// already, or never made a window. `windowListed` tells whether a window id still exists.
+public func exitResult(run: String, records: [Record], windowListed: (Int) -> Bool) -> Record? {
+    let mine = records.filter { $0.row == "0" && $0.run == run && $0.owner == nil }
+    guard !mine.contains(where: { $0.tool != nil }),
+        let made = mine.last(where: { $0.numbers[Record.windowKey] != nil }),
+        let id = made.numbers[Record.windowKey],
+        let expected = Exit.allCases.first(where: { made.condition.name.hasSuffix("/\($0.rawValue)") })
+    else { return nil }
+    let fired = mine.last { $0.fired != nil }?.fired
+    let listed = windowListed(Int(id))
+    return Record(
+        row: "0", run: run, condition: made.condition,
+        tool: safetyResult(expected: expected, fired: fired, windowListed: listed),
+        note: "closed by \(fired?.rawValue ?? "no known exit")\(listed ? ", window still there" : "")")
+}
