@@ -56,13 +56,19 @@ enum AptosPackage {
         var fonts: [(entry: ZipReader.Entry, name: String)] = []
         var taken: Set<String> = []
         for entry in reader.entries {
-            let parts = entry.name.split(separator: "/")
+            // By bytes: to `String.split` a "/" followed by a combining mark is one `Character` and no "/".
+            let slash = UInt8(ascii: "/")
+            let parts = entry.name.utf8.split(separator: slash).map { String(decoding: $0, as: UTF8.self) }
             // Folders, hidden files and the resource forks of macOS, which end in ".ttf" too.
-            guard !entry.name.hasSuffix("/"), let name = parts.last.map(String.init),
-                  !parts.contains(where: { $0.hasPrefix(".") || $0.lowercased() == "__macosx" }) else { continue }
+            guard entry.name.utf8.last != slash, let name = parts.last,
+                  !parts.contains(where: { $0.utf8.first == UInt8(ascii: ".") || $0.lowercased() == "__macosx" })
+            else { continue }
             let type = (name as NSString).pathExtension.lowercased()
             if fontExtensions.contains(type) {
-                guard LibraryTitle.visible(name) == name, name.utf8.count <= nameBytes else {
+                // A name that begins with a combining mark is one `Character` with the "/" before it: refused, as
+                // other code could take the two for something else.
+                guard LibraryTitle.visible(name) == name, name.utf8.count <= nameBytes, "/\(name)".first == "/"
+                else {
                     throw .package("the name of a font file is unusable")
                 }
                 guard taken.insert(FontCatalogue.key(name)).inserted else {

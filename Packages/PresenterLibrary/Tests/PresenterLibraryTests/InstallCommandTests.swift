@@ -99,6 +99,10 @@ private final class InstallPlace {
 
     func run(_ arguments: [String] = []) async -> Int32 {
         printed.clear()
+        return await runPresenterFonts(["install"] + arguments, context())
+    }
+
+    func context() -> SetupContext {
         let (user, computer, office) = (user, computer, office)
         let (interruption, whenPrinted, whenAsked) = (interruption, whenPrinted, whenAsked)
         var context = SetupContext(
@@ -120,7 +124,7 @@ private final class InstallPlace {
                 return reply
             },
             userID: { userID }, minimumArchiveBytes: minimumBytes, interruption: interruption)
-        return await runPresenterFonts(["install"] + arguments, context)
+        return context
     }
 
     /// The names in the user's font folder, hidden ones too; nil if it is not there.
@@ -664,4 +668,117 @@ func aDownloadThatEndsSomewhereElseIsRefused(_ address: String) async throws {
     #expect(interruption.holding { true } == nil)
     #expect(!interruption.makeFolder(held))
     #expect(!FileManager.default.fileExists(atPath: held.path))
+}
+
+// MARK: - Names that are told apart by their bytes
+
+// To `String.split` a "/" followed by a combining mark is one `Character` and no "/". To the file system it is a "/".
+
+/// The user's font folder holds "Sub", a link to a folder outside or a folder. Outside lies a file under each name that
+/// a font of these tests could be taken to.
+private func placeWithASubfolder(isLink: Bool, _ entries: [(String, Data)]) throws -> (InstallPlace, URL) {
+    let place = try InstallPlace(entries)
+    let outside = place.folder.appendingPathComponent("outside", isDirectory: true)
+    let sub = place.user.appendingPathComponent("Sub")
+    for made in [outside, place.user] {
+        try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
+    }
+    if isLink {
+        try FileManager.default.createSymbolicLink(at: sub, withDestinationURL: outside)
+    } else {
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: false)
+    }
+    for name in ["\u{301}x.ttf", "x.ttf"] { try Data("old".utf8).write(to: outside.appendingPathComponent(name)) }
+    return (place, outside)
+}
+
+/// Every file and link below the temporary folder of the test, with what it holds.
+private func tree(_ place: InstallPlace) -> [String: String] {
+    var found: [String: String] = [:]
+    for path in place.everything() {
+        let file = place.folder.appendingPathComponent(path).path
+        if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: file) {
+            found[path] = "-> \(target)"
+        } else {
+            found[path] = FileManager.default.contents(atPath: file).map { "\($0.count) bytes \($0.hashValue)" } ?? "folder"
+        }
+    }
+    return found
+}
+
+/// The three inputs of the review, and other marks that stick to the "/" before them.
+@Test(arguments: [
+    ("Sub/\u{301}x.ttf", true), ("Sub/\u{301}x.ttf", false), ("p/.\u{301}x.ttf", false), ("Sub/\u{300}x.ttf", true),
+    ("Sub/\u{20DD}x.ttf", true), ("Sub/\u{FE0F}x.ttf", true), ("Sub/\u{200D}x.ttf", true), ("Sub/\u{93E}x.ttf", true),
+    ("\u{301}x.ttf", false),
+])
+func aNameWithAMarkAfterASlashWritesNothingAnywhere(_ name: String, _ isLink: Bool) async throws {
+    let (place, _) = try placeWithASubfolder(isLink: isLink, [(name, try aptos())])
+    let before = tree(place)
+    #expect(await place.run(["--replace", "--accept-license"]) == 2)
+    #expect(tree(place) == before, "\(place.lines)")
+    // The hidden one is ignored like every hidden file, so the package is left without a font.
+    let expected = name.utf8.starts(with: "p/.".utf8) ? "it holds no font" : "the name of a font file is unusable"
+    #expect(place.lines.last?.contains(expected) == true, "\(place.lines)")
+}
+
+/// A "prepend" character sticks to the "/" after it. A full-width or a division slash is no separator, to the file
+/// system neither: it is a character of the name. None of these leaves the font folder.
+@Test(arguments: [
+    ("Sub\u{600}/x.ttf", "x.ttf"), ("Sub\u{2215}x.ttf", "Sub\u{2215}x.ttf"), ("Sub\u{FF0F}x.ttf", "Sub\u{FF0F}x.ttf"),
+])
+func aFontStaysInTheFontFolder(_ entry: String, _ installed: String) async throws {
+    let data = try aptos()
+    let (place, outside) = try placeWithASubfolder(isLink: true, [(entry, data)])
+    #expect(await place.run(["--replace", "--accept-license"]) == 0)
+    #expect(place.installed()?.map { Array($0.utf8) }.sorted { $0.lexicographicallyPrecedes($1) }
+        == [Array("Sub".utf8), Array(installed.utf8)].sorted { $0.lexicographicallyPrecedes($1) })
+    #expect(try place.content(installed) == data)
+    for name in ["\u{301}x.ttf", "x.ttf"] {
+        #expect(try Data(contentsOf: outside.appendingPathComponent(name)) == Data("old".utf8))
+    }
+}
+
+/// The second guard: the step that writes takes only the name of a file in the folder, whatever unpacking gave it.
+@Test(arguments: [
+    "Sub/x.ttf", "Sub/\u{301}x.ttf", "Sub\u{600}/x.ttf", "../x.ttf", "..", ".", "", ".x.ttf", ".\u{301}x.ttf",
+    "x.ttf\u{0}.txt",
+])
+func theInstallStepTakesOnlyAPlainName(_ name: String) throws {
+    let (place, _) = try placeWithASubfolder(isLink: true, [("Aptos.ttf", try aptos())])
+    let source = place.temporary.appendingPathComponent("font-0.ttf")
+    try aptos().write(to: source)
+    let before = tree(place)
+    let context = place.context()
+    let installer = Installer(context: context, machine: try #require(context.install))
+    let font = AptosPackage.Font(name: name, file: source, postScriptNames: [], licences: [])
+    #expect(try installer.install([font], replaces: true) == 1)
+    #expect(tree(place) == before, "\(place.lines)")
+    #expect(place.lines.contains { $0.hasPrefix("not written") }, "\(place.lines)")
+}
+
+/// What became of the fonts before is told truly.
+@Test func anUnpackedFontThatCannotBeReadIsNotWrittenAndTheRestIsReported() async throws {
+    let place = try InstallPlace()
+    let temporary = place.temporary
+    place.whenPrinted = { line, _ in
+        guard line.hasPrefix("installed          Aptos.ttf") else { return }
+        for folder in (try? FileManager.default.contentsOfDirectory(at: temporary, includingPropertiesForKeys: nil)) ?? [] {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent("font-1.ttf"))
+        }
+    }
+    #expect(await place.run() == 1)
+    #expect(place.installed() == ["Aptos.ttf"])
+    #expect(place.lines.contains("not written        Aptos-Display-Bold.TTF"))
+    #expect(!place.lines.joined().contains("Nothing was installed"))
+    #expect(place.lines.last?.hasPrefix("Quit and reopen") == true)
+    #expect(place.isClean)
+}
+
+@Test func aStrayArgumentOfInstallIsToldByItsLastNameAlsoWithAMark() async throws {
+    let place = try InstallPlace()
+    #expect(await place.run(["/secret/\u{301}stray"]) == 2)
+    #expect(!place.lines.joined().contains("secret"), "\(place.lines)")
+    #expect(await place.run(["--archive", "/secret/\u{301}gone.zip"]) == 2)
+    #expect(!place.lines.joined().contains("secret"), "\(place.lines)")
 }

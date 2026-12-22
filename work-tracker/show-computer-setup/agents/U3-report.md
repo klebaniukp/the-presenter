@@ -118,3 +118,70 @@ The other three ran before the overlap began.
 - Whether `check` then reports Aptos Display `[user]`, and PowerPoint and Keynote see the fonts after a restart of the
   apps; how the second copy of Aptos behaves beside PowerPoint's.
 - The prompt and Ctrl-C in the real program, also under `scripts/fonts.sh` (`swift run`).
+
+## Review fixes (2026-12-22, after `review-install.md`)
+
+Both findings are fixed. Uncommitted, on top of `f0187b9`. `install` was not run for real.
+
+**Retracted from the report above.** "The destination name is the entry's last path component" and "all calls relative to
+the open folder" (as confinement) were wrong for a name with a combining mark after a "/": `String.split` did not split
+there, so the name kept a "/" and could leave the font folder. My hostile-name tests did not try such a name.
+
+### 1. Names split by `Character`
+
+- `AptosPackage.unpack`: the entry's name is split and compared by UTF-8 bytes. A font file name that would stick to a
+  "/" before it (begins with a combining mark, a variation selector, a zero-width joiner) is refused, exit 2. Without
+  that, `Sub/<U+0301>x.ttf` would install as `<U+0301>x.ttf` in the font folder instead of being refused.
+- `Installer.place` (second guard, independent): takes only a name that is not empty, does not begin with "." and holds
+  no "/" or NUL byte. Otherwise `not written`, exit 1.
+- A full-width slash (U+FF0F) and a division slash (U+2215) are **not** separators, to the file system either: they are
+  characters of the name. Such a font is installed under that name, in the font folder (tested with a link beside it).
+- A "prepend" character (U+0600) fuses with the "/" **after** it. `Sub<U+0600>/x.ttf` installs `x.ttf` in the font folder.
+
+Foundation's `lastPathComponent`, `pathExtension` and `appendingPathComponent` split on code units and are not affected
+(probed). Swift's `split`, `hasPrefix`, `hasSuffix`, `contains` on `String` are.
+
+| Place | Works on | Did something get through? | Change | Test |
+|---|---|---|---|---|
+| `AptosPackage.unpack`, entry name | was `Character` | yes (the finding) | bytes; refuse a leading mark | `aNameWithAMark...`, `aFontStaysInTheFontFolder` |
+| `Installer.place`, destination name | no guard | yes | byte guard | `theInstallStepTakesOnlyAPlainName` |
+| `shownReason` (deck errors) | was `Character` | yes; no reason today holds a path | bytes | `aReasonThatCouldHoldAPath...` |
+| `PPTXInspector`, macro part | was `Character` | yes, a macro was missed | bytes | `macrosAreFoundBehindAMark` |
+| `PPTXInspector`, relationship type | was `Character` | yes, a type was missed | bytes | `theTypeOfARelationship...` |
+| `PPTXInspector.relationships(of:)` | was `Character` | yes, a slide's links were missed | bytes | `aSlideWhosePartName...`, `aLinkOnAPart...` |
+| `PPTXInspector.sourcePart` (split, ".rels", "/") | was `Character` | yes | bytes | `aLinkOnAPart...`, `aFolderBehind...` |
+| `PPTXInspector`, target that is a folder | was `Character` | yes, a folder passed as a part | bytes | `aFolderBehind...` |
+| `PPTXInspector.partNames` | bytes | no | none | `targetsWithAMark...` |
+| `ZipReader.checkedName` | bytes | no | none | `unsafeNamesAreRefused` (existing) |
+| `ZipReader.extract`, chosen name | bytes | no | none | `extractTakesOnlyOneComponent` |
+| `SafeModeManifest.file` | was `Character` | `..` passed the first check; the containment check still held | bytes | `aManifestNameWithAParentStep...` |
+| `OwnPlayerFactory.inLibrary` (not in the list asked for) | was `Character` | the same | bytes | `aPathWithAParentStep...` |
+| `FontCatalogue.source(of:)` (not in the list) | was `Character` | a font's source was "other" | bytes, paths in NFC | `aFontFileWhoseNameBeginsWithAMark...` |
+| `LibraryRecord.decode` | bytes | no | none | `contentThatLeavesItsFolderIsRefused` (existing) |
+| `SourceInspector` | bytes and Foundation | no | none | `namesThatBeginWithAMarkAreTakenByBytes` |
+| `CheckCommand` and `InstallCommand`, names printed from arguments | Foundation | no | none | three `...WithAMark` tests |
+| `LibraryStore` (hidden names, its own folder names) | bytes, or `Character` then exact comparison with the rebuilt name | no | none | no new test: nothing is split on "/" or "." |
+| `XMLScan:309`, `xmlns:` and `/relationships` | `Character` | not a path; it can only fail to match an address that is not the standard one | none | none |
+
+Not changed: the containment checks `file.path.hasPrefix(folder.path + "/")` in `SafeModeManifest` and
+`OwnPlayerFactory` compare by `Character`. They fail closed: a file directly inside whose name begins with a mark is
+refused (reasoned from the probe). Throwaway code under `Spikes/` also splits by `Character`; not touched.
+
+### 2. "Nothing was installed" after fonts were installed
+
+An unpacked font that cannot be read is now `not written`; the others go on; summary printed; exit 1. An interruption
+still gives 130.
+
+### Checks
+
+- Tests written first and run on the unchanged code: 68 issues in the library, 2 in the players. Two of my own cases
+  were wrong and were replaced (`Sub/<U+0301>../x.ttf` is plainly `x.ttf`; `activeX<U+0600>` is another folder name).
+- Clean builds with tests into empty scratch paths, library and players: exit 0, 0 `warning:` lines.
+- Library, three times: exit 0, `Test run with 369 tests in 6 suites passed` (352 before).
+- Players, once: exit 0, `Test run with 121 tests in 8 suites passed` (119 before).
+- `scripts/test.sh`: exit 0, `All 6 packages passed`.
+- Mutations (run at 368 tests, one process, sources byte-identical afterwards by SHA-256):
+  (i) `Character` split back: `aNameWithAMarkAfterASlash...`, `aFontStaysInTheFontFolder`;
+  (ii) second guard removed: `theInstallStepTakesOnlyAPlainName`;
+  (iii) old message back: `anUnpackedFontThatCannotBeReadIsNotWritten...`.
+- Real `~/Library/Fonts`: 0 files before and after, identical listing. Forbidden-pattern grep: empty.
