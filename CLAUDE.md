@@ -61,7 +61,7 @@ Central abstraction (refine in M1/M4): every playable item is driven through one
 ## Owner's answers (2026-12-22)
 - **macOS**: support macOS 15 (Sequoia) and, if it does not limit the design, macOS 14 (Sonoma). See "Target macOS" above for the one known limit (no CoreHID on 14).
 - **Clickers**: no house kit yet; the owner will choose and buy one. The per-clicker test matrix in spike S1 waits for that hardware.
-- **PowerPoint**: Microsoft PowerPoint for Mac 16.114.1 is installed on the development Mac (verified 2026-12-22 from the app bundle; it requires macOS 14.0+). Licence: most likely a student licence (owner, not verified).
+- **PowerPoint**: Microsoft PowerPoint for Mac 16.114.1 is installed on the development Mac (verified 2026-12-22 from the app bundle; it requires macOS 14.0+).
 - **Keynote**: about 1 deck in 15 is Keynote (owner). Keynote 14.5 is installed on the development Mac (verified 2026-12-22; requires macOS 14.0+).
 - **Product name**: The Presenter.
 

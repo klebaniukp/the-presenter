@@ -43,6 +43,8 @@ echo "==> launch"
 pid=""
 cleanup() { if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi; }
 trap cleanup EXIT
+# The pid found below must be the one this run started, so no copy may be running yet.
+if pgrep -f "$binary" >/dev/null; then fail "the built app is already running, quit it first"; fi
 # -g: do not take focus. -n: new instance. The argument stops window-state restoration.
 open -g -n "$app" --args -ApplePersistenceIgnoreState YES
 for _ in $(seq 1 50); do
