@@ -57,6 +57,8 @@ What the dictionary does not offer, and the design has to live with:
 - No click index or click count. The `effect` and `timing` classes do not expose the trigger either.
 - No way to suppress alerts.
 
+Known limit: `clicks` reads only the slide parts, so click animations on slide layouts and masters are not counted. Whether PowerPoint waits for a click on those is not verified.
+
 ## Results
 
 | Id | Capability | Verdict | Numbers | Note |

@@ -57,3 +57,51 @@ Single-case tests: `enumerationNamesMatchTheSdef`, `windowBoundsAreLeftTopRightB
 - No subcommand sets `automation security`, `start up dialog` or `update links`, so the "suppress" half of row 12 is not measured. The spec's subcommand table has none. Recommendation: decide after stage 2 shows which dialogs appear.
 - While a dialog blocks replies, `watch` looks at windows only about every 2 s. `--timeout 0.5` tightens that.
 - The log folder is taken from the source path at build time; moving the checkout needs a rebuild.
+
+## Fix round 1 (2026-12-22, review findings 4 to 14)
+
+Branch `fix/spikes-review`. Nothing committed. PowerPoint was not launched and was sent no event. The findings are in `agents/review-spikes.md`.
+
+### Per finding
+
+| # | Change | Test |
+|---|---|---|
+| 4 | `next`/`previous` read the state again just before each press, after the `--every` pause. A show found ended there gets no further press | `aPressIsTimedAgainstAStateReadJustBeforeIt` |
+| 5 | `export` looks only at files of its type under its own new name (hidden files skipped), counts readable images or PDF pages and gives `works` only when that equals the slide count. Otherwise `works with caveat`, or `doesn't` (exit 1) when there is none, with the counts in the note | `exportIsNotWorksWithoutOnePictureForEverySlide` (4), `exportCountsOnlyReadablePicturesOfItsOwn` (4); `exportCountsTheNewFilesAndReadsTheirSize` now writes and expects 6 of 6 |
+| 6 | Row 11 is `works` only when an event sent with PowerPoint behind had a visible effect; without one it is `look at the screen`. Theft stays `doesn't` | `gotoTriesEachWayUntilOneWorks`, `aNextThatTimesOutIsSentOnceAndEndsTheSeries`, `burstStopsAtATimeout`, `stopThatLeavesTheWindowIsAFailure`, `exportCountsOnlyReadablePicturesOfItsOwn` |
+| 7 | A timeout with no observed effect is `look at the screen` (`next`, `previous`, `burst`, both places in `end-test`). With an effect it stays `works with caveat`. Nothing is resent | the timeout tests above, `aNextThatMovedButNeverRepliedIsACaveat`, `endTestThatCannotReachTheLastSlideSaysToLook`, `endTestDoesNotPressAgainAfterATimeout` |
+| 8 | Any failing exit of `start` or `open` without a verdict of its own records `look at the screen` with `failed: ...`. Failed set-up events count in row 2; "could not open" is `doesn't`, counted in row 1 | `aStartThatFailsEarlyReplacesTheEarlierSuccess` (2), `aStartWithoutPermissionReplacesTheEarlierSuccess`, `anOpenThatFailsReplacesTheEarlierSuccess` |
+| 9 | `goto` stops after a timed-out candidate, and a candidate whose own event failed is never credited (`look at the screen`, exit 1) | `gotoStopsAfterATimeoutAndCreditsNothing` (2), `gotoDoesNotCreditAnEventThatFailed` |
+| 10 | Numbers are per subcommand: `next reply: ...; burst reply: ...` | `tableKeepsTheLatestVerdictOfACommandAndTheWorstAcrossCommands` |
+| 11 | `start` waits up to 10 s for the show. Once the slide is confirmed it waits only 2 s more for a new window | `startWaitsForAShowThatIsSlowToAppear` |
+| 12 | `end-test` refuses, with a message and no verdict, when the state reads done just before the first press | `endTestRefusesAShowThatIsAlreadyDone` |
+| 13 | "Known limit" line in `FINDINGS.md` (layouts and masters are not read) | none, text only |
+| 14 | Table notes carry the error kind and code. The app's text stays on the terminal and in the local log | `theAppsErrorTextNeverReachesTheTable` (10) |
+
+`--help` changed on one line (`goto ... until one times out`). `FINDINGS.md` changed only by the line for finding 13.
+
+### Before and after
+
+- Tests written first, run against the unfixed code: exit 1; tests for findings 4 to 12 and 14 failed (69 tests).
+- Fix 4 reverted alone at the end: exit 1, `a press was credited with a change it did not make: [11.5, 2.2, 2.0, 1.1, 1.0]` ms (each press really takes 10 ms), and the summary was not `slide 1 -> 6`.
+- Fix 5 reverted alone at the end: exit 1, the three export tests failed with 22 issues.
+- Both restored to the same checksums, then green.
+
+### Checks
+
+| Check | Result |
+|---|---|
+| `swift build --package-path Spikes/powerpoint-engine` (after clean) | exit 0, 0 warnings |
+| `swift test --package-path Spikes/powerpoint-engine`, twice | exit 0 both, `Test run with 69 tests in 0 suites passed` |
+| `python3 -m unittest discover Spikes/powerpoint-engine` | exit 0, `Ran 7 tests`, `OK` |
+| `--help`, `table`, `clicks` on the fixture | exit 0 each |
+| `pgrep -x "Microsoft PowerPoint"` | no process, before and after (exit 1) |
+| `git status` | in `Spikes/powerpoint-engine`: 10 modified files, no `__pycache__`, no `runs/`. The other changes in the checkout are not mine |
+
+### Left as it is, and not verified
+
+- Timeouts outside the four places of finding 7 are unchanged: `stop` with the window still there and `export` with no file are still `doesn't`.
+- Finding 4 is closed only when the pause covers the app's delay. With `--every 0` the state is read right after the previous change, so a position that follows later could still be taken for the next press's effect (reasoned, not run). The run sheet uses `--every 1500`.
+- A refused `start` (for example, a show already running) now replaces an earlier `works` in row 2 with `look at the screen`. Running `start` again restores it.
+- Whether PowerPoint's export includes hidden slides is not known. If it leaves them out, row 10 reads `works with caveat` with, for example, 5 of 6. If it writes images under other names than the one asked for, row 10 reads `doesn't` and the note says how many other files appeared.
+- Nothing was run against the real app.
