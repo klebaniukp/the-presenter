@@ -184,3 +184,42 @@ func mutatedMoviesNeverTrapOrOutlastTheDeadline() async throws {
         #expect(await task.value == [])
     }
 }
+
+// MARK: - Sound that this Mac cannot decode
+
+extension TestMovie {
+    /// The bytes of a clip with sound in `tracks` tracks, of which the first `unknown` carry the name of a format that
+    /// no Mac has: listed and enabled like WMA in a `.mov`, and not decodable.
+    func clipWithSound(unknown: Int, of tracks: Int = 1, lead: Double = 0) async throws -> Data {
+        let url = try await clip(lead: lead, sound: true, soundTracks: tracks)
+        var data = try Data(contentsOf: url)
+        for _ in 0..<unknown {
+            let name = try #require(data.range(of: Data("lpcm".utf8)), "no sound of the expected format")
+            data.replaceSubrange(name, with: Data("zzzz".utf8))
+        }
+        return data
+    }
+}
+
+@Test func theRowForSoundThatCannotBePlayedIsThatOfTheCatalogue() {
+    catalogue(issue: .videoSoundUnplayable, id: "video.sound-unplayable", severity: .amber,
+              text: "The sound of this video cannot be played on this Mac.")
+}
+
+@Test func soundThatCannotBeDecodedIsReported() async throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let movies = TestMovie(folder: folder)
+    let url = folder.appendingPathComponent("patched.mov")
+    func found(_ data: Data) async throws -> [PreflightIssue] {
+        try data.write(to: url)
+        return await checkVideo(url)
+    }
+
+    #expect(try await found(movies.clipWithSound(unknown: 1)) == [.videoSoundUnplayable])
+    // Sound that is not heard at all does not also start too early.
+    #expect(try await found(movies.clipWithSound(unknown: 1, lead: 0.5)) == [.videoSoundUnplayable])
+    #expect(try await found(movies.clipWithSound(unknown: 2, of: 2)) == [.videoSoundUnplayable])
+    // With one track that plays, the video has sound.
+    #expect(try await found(movies.clipWithSound(unknown: 1, of: 2)) == [])
+}

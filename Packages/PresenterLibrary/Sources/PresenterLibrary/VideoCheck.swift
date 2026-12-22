@@ -14,6 +14,9 @@ extension PreflightIssue {
         id: "video.protected", severity: .red, text: "This video is copy-protected and cannot be shown.", slides: [])
     static let videoTruncated = PreflightIssue(
         id: "video.truncated", severity: .red, text: "The video is incomplete and will stop early.", slides: [])
+    static let videoSoundUnplayable = PreflightIssue(
+        id: "video.sound-unplayable", severity: .amber, text: "The sound of this video cannot be played on this Mac.",
+        slides: [])
     static let videoSoundFirst = PreflightIssue(
         id: "video.sound-first", severity: .amber,
         text: "The sound starts before the picture; that part will not be heard.", slides: [])
@@ -71,12 +74,15 @@ private func playerIssues(_ url: URL, limits: LibraryLimits) async -> [Preflight
         var issues: [PreflightIssue] = []
         var pictureStart: Double?
         var soundStart: Double?
+        var decodableSounds: [Bool] = [] // of each enabled sound track
         for track in tracks where track.mediaType == .video || track.mediaType == .audio {
             let (isEnabled, segments) = try await track.load(.isEnabled, .segments)
             guard isEnabled else { continue }
             let start = segments.first { !$0.isEmpty }?.timeMapping.target.start.seconds
             if track.mediaType == .audio {
-                if let start { soundStart = min(start, soundStart ?? start) }
+                let isDecodable = try await track.load(.isDecodable)
+                decodableSounds.append(isDecodable)
+                if isDecodable, let start { soundStart = min(start, soundStart ?? start) }
             } else if pictureStart == nil { // the track the player shows
                 pictureStart = start ?? 0
                 let (size, frameRate, formats) =
@@ -94,6 +100,8 @@ private func playerIssues(_ url: URL, limits: LibraryLimits) async -> [Preflight
         // Of a video that will not play, how it would play does not matter.
         if isProtected { return [.videoProtected] }
         guard isPlayable, let pictureStart, duration.isNumeric, duration > .zero else { return [.videoUnplayable] }
+        // With one track that plays, the video has sound.
+        if !decodableSounds.isEmpty, !decodableSounds.contains(true) { issues.append(.videoSoundUnplayable) }
         if let soundStart, pictureStart - soundStart > limits.soundLeadSeconds {
             issues.append(.videoSoundFirst)
         }
