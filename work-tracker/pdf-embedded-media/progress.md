@@ -1,3 +1,4 @@
 # Progress: PDF embedded media
 
 - 2026-12-22: spec written by the planner (Sonnet medium), one unit. Its probes with hand-written PDFs were not re-run by me. Not verified by anyone: what Beamer, Acrobat, Keynote or PowerPoint actually write (claims from memory). Coder started (Sonnet medium); an Opus review follows because it parses untrusted input.
+- 2026-12-22: U1 built (Sonnet medium). ORCHESTRATOR MISTAKE: a commit meant for the library lock fix was made in this worktree and took the unfinished U1 files; it was merged to `main` as PR 68 before any review. PR 68 now says what it holds; the lock fix is PR 69. My run on that commit: library 331 tests, twice. Not re-run by me: the four mutations, the release measurement. Opus security review started after the merge; fixes go in a follow-up pull request. Differences from the spec to settle in review: the 16-action and 4,096-byte limits also give `pdf.partly-checked` (a link with a very long address shows amber).
