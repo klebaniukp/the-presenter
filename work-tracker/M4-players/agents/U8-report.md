@@ -104,3 +104,45 @@ The end-to-end run exposed none: the controller, coordinator and players behaved
 - The refusal log line itself (a fixed string; no test reads the log).
 - The path check on a slow or network volume, and on a library on a case-sensitive volume.
 - A file swapped for a link after the factory's check and before the player opens it (not covered by design).
+
+## Fix round (review)
+
+2026-12-22, branch `feat/m4-9-review-core`, not committed. Findings K2, K3, K4 (`review-core.md` 2 to 4). Where this differs from the sections above, this section holds.
+
+### Changes
+
+- **K2.** `PlayerFactory.makePlayer` is now `throws(PlayerError) -> any Player` (no optional). `PlayerCoordinator` passes `error.reason` on, for a start and for a preload. `OwnPlayerFactory` throws `.unsupported` for PowerPoint, Keynote and HTML primaries, and `.fileMissing` for a refused path and for safe mode without assets. A missing file inside the library still gets a player, which reports "file missing" itself. The reducer is unchanged; `PresenterCore` imports only Foundation; the reasons are fixed strings without a path.
+- A PowerPoint item whose path also leaves the library reads "format not supported": the kind is decided before the path.
+- **K3.** `RecordingOutput` mutes the player on stage again on `setCover`, which the coordinator forwards just after it has written `isMuted`. `ShowRunTests` asserts that the first loop player is muted after uncovering, and every attached player at the end of both runs. One sentence in the spec's hosting section says that a mute set in `attach` does not last.
+- **K4.** The comments on `PlayerFactory.makePlayer` and on `OwnPlayerFactory.makePlayer` now say that no file is opened or read, that path metadata is read, and that this can wait on a slow or sleeping volume. Comment only, so no test.
+
+Tests: `noPlayerForAStartOrAPreload` runs with `.unsupported` and `.fileMissing`; new `theOperatorReadsWhyAnItemCannotPlay` (real controller, coordinator and factory: a linked-out PDF, a `..` video, a missing PDF and video read "file missing", a PowerPoint deck reads "format not supported").
+
+### Each fix reverted (source restored byte-identical each time)
+
+| Revert | Failing tests |
+|---|---|
+| K2: coordinator sends `.unsupported` again | core: `noPlayerForAStartOrAPreload`; players: `theOperatorReadsWhyAnItemCannotPlay` (the two path-escape rows) |
+| K2: factory refuses with `.unsupported` | `aPathThatLeavesTheLibraryGivesNoPlayer`, `theOperatorReadsWhyAnItemCannotPlay` |
+| K3: the `setCover` mute removed | `loopToPDFToImagesToVideoAndBackToTheLoop`, `decksThatCannotPlayFallToSafeModeOrTheLoop` |
+
+K2 cannot be reverted in full with the new tests in place (they do not compile against the optional signature), so its behaviour was reverted.
+
+### Checks
+
+| Check | Result |
+|---|---|
+| Baseline before the changes | core 112 passed, players 100 passed |
+| Clean build with tests, both packages | exit 0, 0 lines with `warning:` |
+| `swift test --package-path Packages/PresenterCore`, three times | exit 0 each, `Test run with 112 tests in 0 suites passed` |
+| `swift test --package-path Packages/PresenterPlayers`, three times | exit 0 each, `Test run with 101 tests in 8 suites passed` |
+| Coverage of `PlayerCoordinator.swift` | regions 65/65, functions 14/14, lines 116/116 |
+| `grep -rn "try!\|fatalError\|as!"` in both packages' `Sources` | empty |
+
+- U2's report does not record its coverage command. Used: `swift test --enable-code-coverage`, then `xcrun llvm-cov report` on the file. U2 counted 15 functions; the difference is, by reasoning, the removed `??` autoclosure.
+- At the end a test run of another worktree (`m1`) was going on; its process and temporary folder were left alone.
+- `scripts/test.sh` not run, as instructed.
+
+### Left as it is
+
+The spec's code block under "Changes in `PresenterCore`" still shows the optional `makePlayer`, "touches no file" and the fixed `.unsupported` reason, and the note "Known until M5 and M6" still says the factory returns nil. Only the one hosting sentence was in scope.

@@ -73,9 +73,10 @@ func testItem(_ title: String, _ kind: ItemKind, _ path: String, safeMode: Strin
 
 private let size = CGSize(width: 160, height: 90)
 
-/// The type and slide count of a player once it has its file, or what it could not do.
-@MainActor private func describe(_ player: (any Player)?) async -> String {
-    guard let player else { return "none" }
+/// The type and slide count of a player once it has its file, or why there is none or it could not open it.
+@MainActor private func describe(_ factory: OwnPlayerFactory, _ item: Item, _ mode: PlaybackMode = .primary) async -> String {
+    let player: any Player
+    do throws(PlayerError) { player = try factory.makePlayer(for: item, mode: mode) } catch { return "none: \(error)" }
     player.isMuted = true
     defer { player.stop() }
     do {
@@ -98,9 +99,9 @@ private let kinds = [
     Kind(kind: .pdf, path: "deck.pdf", primary: "PagedPlayer 3"),
     Kind(kind: .images, path: "pictures", primary: "PagedPlayer 2"),
     Kind(kind: .video, path: "clip.mov", primary: "VideoPlayer 1"),
-    Kind(kind: .powerpoint, path: "talk.pptx", primary: "none"),
-    Kind(kind: .keynote, path: "talk.key", primary: "none"),
-    Kind(kind: .html, path: "talk.html", primary: "none"),
+    Kind(kind: .powerpoint, path: "talk.pptx", primary: "none: unsupported"),
+    Kind(kind: .keynote, path: "talk.key", primary: "none: unsupported"),
+    Kind(kind: .html, path: "talk.html", primary: "none: unsupported"),
 ]
 
 /// Paths that must give no player. Everything they point at exists, so only the path rule refuses them.
@@ -119,6 +120,21 @@ private let refused = [
     "",
     ".",
     "itself", // a link to the library root
+]
+
+private struct Unplayable: CustomTestStringConvertible, Sendable {
+    let kind: ItemKind
+    let path: String
+    let reason: String
+    var testDescription: String { "\(kind) \(path)" }
+}
+
+private let unplayable = [
+    Unplayable(kind: .pdf, path: "linked.pdf", reason: "file missing"),
+    Unplayable(kind: .video, path: "../outside/deck.pdf", reason: "file missing"),
+    Unplayable(kind: .pdf, path: "gone.pdf", reason: "file missing"),
+    Unplayable(kind: .video, path: "gone.mov", reason: "file missing"),
+    Unplayable(kind: .powerpoint, path: "talk.pptx", reason: "format not supported"),
 ]
 
 private func unsafeLibrary() throws -> TestLibrary {
@@ -150,10 +166,10 @@ private func unsafeLibrary() throws -> TestLibrary {
 
         let plain = testItem("A", row.kind, row.path)
         let copied = testItem("B", row.kind, row.path, safeMode: "safe")
-        #expect(await describe(factory.makePlayer(for: plain, mode: .primary)) == row.primary)
-        #expect(await describe(factory.makePlayer(for: copied, mode: .primary)) == row.primary)
-        #expect(await describe(factory.makePlayer(for: copied, mode: .safeMode)) == "PagedPlayer 4")
-        #expect(factory.makePlayer(for: plain, mode: .safeMode) == nil)
+        #expect(await describe(factory, plain) == row.primary)
+        #expect(await describe(factory, copied) == row.primary)
+        #expect(await describe(factory, copied, .safeMode) == "PagedPlayer 4")
+        #expect(await describe(factory, plain, .safeMode) == "none: fileMissing")
     }
 
     @Test(arguments: refused) fileprivate func aPathThatLeavesTheLibraryGivesNoPlayer(listed: String) throws {
@@ -163,12 +179,34 @@ private func unsafeLibrary() throws -> TestLibrary {
         let factory = OwnPlayerFactory(libraryRoot: library.root, outputPixelSize: size)
 
         for kind in [ItemKind.pdf, .images, .video] {
-            #expect(factory.makePlayer(for: testItem("A", kind, path), mode: .primary) == nil, "\(kind)")
+            #expect(throws: PlayerError.fileMissing, "\(kind)") {
+                _ = try factory.makePlayer(for: testItem("A", kind, path), mode: .primary)
+            }
         }
         // The safe-mode folder is held to the same rule, whatever the item's own path says.
         let item = testItem("A", .pdf, "deck.pdf", safeMode: path)
-        #expect(factory.makePlayer(for: item, mode: .safeMode) == nil)
-        #expect(factory.makePlayer(for: item, mode: .primary) != nil)
+        #expect(throws: PlayerError.fileMissing) { _ = try factory.makePlayer(for: item, mode: .safeMode) }
+        #expect(throws: Never.self) { _ = try factory.makePlayer(for: item, mode: .primary) }
+    }
+
+    @Test(arguments: unplayable) fileprivate func theOperatorReadsWhyAnItemCannotPlay(row: Unplayable) async throws {
+        let library = try unsafeLibrary()
+        defer { library.remove() }
+        try Data("x".utf8).write(to: try library.url("talk.pptx"))
+        let item = testItem("A", row.kind, row.path)
+        let show = ShowRig(library, Show(loop: testItem("loop", .pdf, "deck.pdf"), queue: [item]))
+        defer { show.stop() }
+
+        try await show.command(.goLoop, expecting: "loop: started 1/1 red")
+        try await show.until("the preload notice") { show.output.notices.count == 1 }
+        show.controller.send(.command(.goNextInQueue))
+        try await show.until("back on the loop") {
+            show.output.notices.count == 2 && show.controller.state.phase == .loop
+        }
+        #expect(show.output.notices == [
+            .preloadFailed(item.id, reason: row.reason),
+            .playbackFailed(item.id, .primary, reason: row.reason),
+        ])
     }
 
     @Test func linksThatStayInsideAndARootReachedThroughALinkAreFine() async throws {
@@ -183,10 +221,10 @@ private func unsafeLibrary() throws -> TestLibrary {
         for root in [library.root, library.base.appendingPathComponent("door")] {
             let factory = OwnPlayerFactory(libraryRoot: root, outputPixelSize: size)
             for path in ["decks/deck.pdf", "alias.pdf", "shelf/deck.pdf", "./decks//deck.pdf"] {
-                #expect(await describe(factory.makePlayer(for: testItem("A", .pdf, path), mode: .primary)) == "PagedPlayer 2", "\(path)")
+                #expect(await describe(factory, testItem("A", .pdf, path)) == "PagedPlayer 2", "\(path)")
             }
             let item = testItem("A", .pdf, "decks/deck.pdf", safeMode: "shelf/safe")
-            #expect(await describe(factory.makePlayer(for: item, mode: .safeMode)) == "PagedPlayer 1")
+            #expect(await describe(factory, item, .safeMode) == "PagedPlayer 1")
         }
     }
 
@@ -195,7 +233,7 @@ private func unsafeLibrary() throws -> TestLibrary {
         let library = try TestLibrary()
         defer { library.remove() }
         let factory = OwnPlayerFactory(libraryRoot: library.root, outputPixelSize: size)
-        #expect(await describe(factory.makePlayer(for: testItem("A", .pdf, path), mode: .primary)) == "PagedPlayer: fileMissing")
+        #expect(await describe(factory, testItem("A", .pdf, path)) == "PagedPlayer: fileMissing")
     }
 
     @Test(arguments: [PDFNotesPlacement.right, nil]) func pdfNotesReachThePlayer(placement: PDFNotesPlacement?) async throws {
@@ -207,7 +245,7 @@ private func unsafeLibrary() throws -> TestLibrary {
         }
         let factory = OwnPlayerFactory(libraryRoot: library.root, outputPixelSize: size)
         let item = testItem("A", .pdf, "beamer.pdf", pdfNotes: placement)
-        let player = try #require(factory.makePlayer(for: item, mode: .primary) as? PagedPlayer)
+        let player = try #require(try factory.makePlayer(for: item, mode: .primary) as? PagedPlayer)
         player.isMuted = true
         defer { player.stop() }
         try await player.preload()
@@ -225,7 +263,7 @@ private func unsafeLibrary() throws -> TestLibrary {
         let factory = OwnPlayerFactory(libraryRoot: library.root, outputPixelSize: size)
         for wanted in [size, CGSize(width: 320, height: 180)] {
             factory.outputPixelSize = wanted
-            let player = try #require(factory.makePlayer(for: testItem("A", .pdf, "deck.pdf"), mode: .primary) as? PagedPlayer)
+            let player = try #require(try factory.makePlayer(for: testItem("A", .pdf, "deck.pdf"), mode: .primary) as? PagedPlayer)
             player.isMuted = true
             defer { player.stop() }
             try await player.preload()
