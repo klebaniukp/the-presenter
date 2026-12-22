@@ -216,6 +216,7 @@ public enum PPTXInspector { public static func outline(of url: URL) async throws
 | `video.unplayable` | red | This video cannot be played. Convert it to H.264 (MP4). | Not playable, no enabled video track, no duration | fixture |
 | `video.reference` | red | This video is only a link to another file. Ask for the full video. | A track with `isSelfContained` false | fixture |
 | `video.protected` | red | This video is copy-protected and cannot be shown. | `hasProtectedContent` | not verified |
+| `video.sound-unplayable` | amber | The sound of this video cannot be played on this Mac. | There are enabled sound tracks and none is `isDecodable` | fixture; WMA in `.mov` and TrueHD in `.mp4` measured, 0 samples decode |
 | `video.truncated` | red | The video is incomplete and will stop early. | A top-level box ends after the end of the file | fixture |
 | `video.sound-first` | amber | The sound starts before the picture; that part will not be heard. | First frame over 0.1 s after the sound | fixture |
 | `video.heavy` | amber | This Mac may not play this video smoothly. | Over 4096 × 2304, over 60 frames a second, or no hardware decoder and over 1920 × 1080 | logic only |
@@ -224,19 +225,24 @@ public enum PPTXInspector { public static func outline(of url: URL) async throws
 | `pptx.old-format` | amber | Old .ppt files cannot be checked. Save it as .pptx. | OLE header in `.ppt`, `.pps` | header fixture |
 | `pptx.suspicious` | red | The deck is built in an unusual way and was not checked. Open it in PowerPoint and save it again. (C9) | A ZIP, XML or path rule below is broken | fixture |
 | `pptx.partly-checked` (C11) | amber | The deck is too large to be checked fully. Test it before the show. | A size limit for XML, slides, or the time or number of embedded videos is reached; `isComplete` false | fixture |
+| `pptx.partly-checked` | amber | A video in this deck could not be checked in time, so the videos after it were not checked. | A video check takes too long or a video's extraction stalls, and there are videos after it: they are not started. The slides are theirs; `isComplete` false | fixture |
 | `pptx.empty` | red | The deck has no visible slides. | Outline | fixture |
 | `pptx.font-missing` | amber | These fonts are missing and text may shift: … | Neither installed, with PowerPoint, nor embedded | fixture, fake catalogue |
 | `pptx.font-embedded` | note | These fonts come from the deck itself: … | `embeddedFontLst`, not installed | fixture |
 | `pptx.media-linked` | red for video and audio, amber for images | Some media are not in the file and will not play. Ask for the deck with media included. | Relationship type video, audio, media or image with `TargetMode="External"`; a video whose part is missing (C14) | fixture |
+| `pptx.media-linked` | amber | Some sounds or pictures are missing from the file. Ask for the deck with media included. | A shape on a slide uses a picture or sound (`blip`, `snd`, `audioFile`, `wavAudioFile`, a sound's `media`) whose internal target is not in the archive. A relationship that no shape uses is not looked at | fixture |
 | `pptx.links` | amber | The deck is linked to other files and PowerPoint may ask to update them. | External relationship of any other type, except `hyperlink` | fixture |
 | `pptx.macros` | amber | The deck contains macros and PowerPoint may ask about them. | `vbaProject.bin` or `activeX` part | fixture |
 | `pptx.video-format` | red | A video or sound in the deck does not play on a Mac. Ask for MP4 (H.264, AAC). (C14) | Embedded `.wmv`, `.asf`, `.wma`, or ASF header | fixture |
 | `pptx.video` | as found | On slide N: … | Embedded video through the video checks | fixture |
+| `pptx.video-unchecked` | amber | On slide N: this video's format cannot be checked here and may not play; convert it to MP4. | An embedded video whose extension is not one of `mp4 m4v mov avi mpg mpeg 3gp 3g2`; `isComplete` false | fixture |
 | `pptx.many-videos` | amber | In safe mode only 8 videos on a slide are played. | Over 8 on one slide | fixture |
 | `pptx.hidden` | note | N hidden slides are skipped. | `show="0"` | fixture |
 | `keynote.unchecked` | note | Keynote decks can only be checked by Keynote. | Always; `isComplete` false | fixture |
 
-**Not detected:** a cut MPEG-TS video, unusual colour or bit depth (C8), a PDF whose damaged page tree gives some blank pages, video or scripts inside a PDF, notes above or below a slide, damage inside a video whose structure is intact, fonts used only in charts or diagrams.
+**Hidden slides:** a `pptx.*` issue that concerns hidden slides alone is amber at most and says so ("On hidden slide N: …", or "The slide is hidden." after the text). It is not left out, as a hidden slide can be jumped to. `pptx.media-linked` is red only for a video or sound of a slide that is shown, or one that no slide can be named for.
+
+**Not detected:** a cut MPEG-TS video, a cut MPEG program stream (`.mpg`, `.mpeg`), DTS or MP2 sound in an `.mp4` (AVFoundation lists no sound track), unusual colour or bit depth (C8), a PDF whose damaged page tree gives some blank pages, video or scripts inside a PDF, notes above or below a slide, damage inside a video whose structure is intact, fonts used only in charts or diagrams.
 
 ### How a PPTX is read
 
@@ -247,7 +253,7 @@ public enum PPTXInspector { public static func outline(of url: URL) async throws
 5. Videos: a `pic` with `videoFile` or `media` in its properties; both may name the same file, so count one per picture. Position from `xfrm` through all parent groups (`off`, `ext`, `chOff`, `chExt`), divided by `sldSz`. A zero group size or a missing `xfrm` gives nil.
 6. An embedded video is written to `staging/<uuid>/` under **our** name and an extension from a fixed list, checked, and deleted before the next one.
 
-**Font present** if CoreText finds it as a family or as a display name ("Helvetica Neue Light" is found only by display name, verified), or if PowerPoint brings it. PowerPoint's fonts are in `Contents/Resources/DFonts` of the app: Calibri and Aptos are there but **not** visible to CoreText (verified). Without this step nearly every deck would be amber. The list is read once per run. If PowerPoint is not installed, use CoreText only. Never read Office's group container for cloud fonts, since that may ask for permission (reasoned); such a font shows as missing.
+**Font present** if CoreText finds it as a family or as a display name ("Helvetica Neue Light" is found only by display name, verified), or if it is a family or full name in any language of an installed font's `name` table ("ＭＳ Ｐゴシック", "宋体"; CoreText gives the English names only, verified), or if PowerPoint brings it. PowerPoint's fonts are in `Contents/Resources/DFonts` of the app: Calibri and Aptos are there but **not** visible to CoreText (verified). Without this step nearly every deck would be amber. The list is read once per run. If PowerPoint is not installed, use CoreText only. Never read Office's group container for cloud fonts, since that may ask for permission (reasoned); such a font shows as missing.
 
 ## Limits
 
@@ -455,7 +461,7 @@ Same acceptance rules as above. F1, F2 and U9 share no file and can run together
   2. In one `runBlocking`: `ZipReader`, then `PPTXInspector.facts`. `tick` checks cancel, reports progress and ends at `pptxSeconds`; time up is `check.timeout`.
   3. Errors: `notPresentation`, `missingPart`, `damaged`, `wrongChecksum`, `lessThanDeclared`, `unreadable` give `file.damaged` with the PPTX text; the three size errors of C11 give `pptx.partly-checked`; everything else gives `pptx.suspicious`.
   4. Issues from the facts: fonts, links, macros, hidden, empty, over 8 videos, `listedSlides` above the outline.
-  5. Videos, each part once: `.wmv`, `.asf`, `.wma` or an ASF header give `pptx.video-format` and nothing more. Others are extracted to `job.work` under our name with an extension from `mp4 m4v mov avi mpg mpeg`, passed to `checkVideo`, and deleted at once. Another extension, no free space or a limit reached gives `pptx.partly-checked`. Check cancellation after each `checkVideo`, since a cancelled one returns no issue. Results become `pptx.video`: "On slide N: ...", `slides` empty (C1).
+  5. Videos, each part once: `.wmv`, `.asf`, `.wma` or an ASF header give `pptx.video-format` and nothing more. Others are extracted to `job.work` under our name with an extension from `mp4 m4v mov avi mpg mpeg 3gp 3g2`, passed to `checkVideo`, and deleted at once. Another extension gives `pptx.video-unchecked` with its slides; no free space or a limit reached gives `pptx.partly-checked`. The first video check that takes too long or stalls ends the loop, and the videos after it are `pptx.partly-checked` with a text of their own and their slides: each would leave one more thread behind, and three stop all checking (C6). Check cancellation after each `checkVideo`, since a cancelled one returns no issue. Results become `pptx.video`: "On slide N: ...", `slides` empty (C1).
 - Fonts: `FontCatalogue(folders:)` answers `has(name)` by family or display name, ignoring case, from CoreText and from the folders; read once, off the main thread. Default folder: `DFonts` in `/Applications/Microsoft PowerPoint.app`; absent is fine. Skip the placeholders of C11. Clean names with `LibraryTitle.cleaned`, sort them, list at most 10, then "and N more".
 - Tests: every `pptx.*` row and a clean deck that is green without issues; every error of `ZipError`, `XMLScanError` and `PPTXError` mapped (switch without `default`); font matches as above, embedded, no PowerPoint; a font name with control characters; sound not called unplayable; one video on two slides checked once; embedded WMV and reference movie; no extracted file left after success, failure and cancel; total deadline and both video limits lowered. Report the time and memory of a generated deck near 128 MB of XML in a release build.
 
