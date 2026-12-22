@@ -46,5 +46,6 @@ public enum ShowEffect: Equatable, Sendable {
     case cancelTimer(TimerID)
     case notify(OperatorNotice)
     case persist // the state returned with this effect
+    /// Carries the whole event. A log backend records ids only, never titles, paths or failure reasons.
     case log(LogEntry)
 }
