@@ -1,0 +1,27 @@
+ Spikes/output-window/.gitignore                    |   1 +
+ Spikes/output-window/FINDINGS.md                   |  79 ++++
+ Spikes/output-window/Package.swift                 |  13 +
+ .../Sources/OutputWindowKit/Arguments.swift        | 167 +++++++
+ .../Sources/OutputWindowKit/Exits.swift            | 161 +++++++
+ .../Sources/OutputWindowKit/FrameTiming.swift      |  10 +
+ .../Sources/OutputWindowKit/Geometry.swift         |  44 ++
+ .../Sources/OutputWindowKit/Measurements.swift     | 517 +++++++++++++++++++++
+ .../Sources/OutputWindowKit/OutputSession.swift    | 289 ++++++++++++
+ .../Sources/OutputWindowKit/Placement.swift        |  34 ++
+ .../Sources/OutputWindowKit/Record.swift           | 124 +++++
+ .../Sources/OutputWindowKit/ResultsTable.swift     |  99 ++++
+ .../Sources/OutputWindowKit/Run.swift              |  73 +++
+ .../Sources/OutputWindowKit/Stacking.swift         |  81 ++++
+ .../Sources/OutputWindowKit/Verdict.swift          | 102 ++++
+ .../Sources/output-spike/Displays.swift            |  96 ++++
+ .../Sources/output-spike/OutputPanel.swift         | 139 ++++++
+ .../Sources/output-spike/SystemExits.swift         |  74 +++
+ .../Sources/output-spike/WindowCommands.swift      | 173 +++++++
+ .../output-window/Sources/output-spike/main.swift  |  75 +++
+ .../Tests/OutputWindowKitTests/Fakes.swift         | 185 ++++++++
+ .../Tests/OutputWindowKitTests/LogicTests.swift    | 252 ++++++++++
+ .../OutputWindowKitTests/MeasurementTests.swift    | 375 +++++++++++++++
+ .../RecordAndArgumentTests.swift                   | 145 ++++++
+ .../Tests/OutputWindowKitTests/SessionTests.swift  | 390 ++++++++++++++++
+ .../Tests/OutputWindowKitTests/VerdictTests.swift  | 314 +++++++++++++
+ 26 files changed, 4012 insertions(+)
