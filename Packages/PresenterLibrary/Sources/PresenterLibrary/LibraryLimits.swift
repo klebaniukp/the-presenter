@@ -41,4 +41,12 @@ struct LibraryLimits: Sendable {
     var unpackedRatio: Int64 = 200
 
     var titleCharacters = 200
+
+    // Images and videos.
+    var structureParts = 1_000_000 // boxes of a movie or HEIC picture, chunks of a PNG
+    var imageHugePixels = 100_000_000 // above this it is slow; the player refuses twice as much
+    var videoSize = CGSize(width: 4096, height: 2304) // above this a video is heavy
+    var softwareVideoSize = CGSize(width: 1920, height: 1080) // the same without a hardware decoder
+    var videoFrameRate: Float = 60.5 // over 60 a second, with room for rounding
+    var soundLeadSeconds = 0.1 // sound before the first picture, which the player leaves out
 }
