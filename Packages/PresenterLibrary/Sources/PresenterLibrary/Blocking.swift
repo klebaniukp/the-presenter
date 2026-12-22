@@ -7,27 +7,52 @@ enum BlockingError: Error, Equatable {
     case timedOut // past the deadline
 }
 
-/// What was given up on in this run of the app. Such work cannot be stopped: it holds its thread until it returns.
+/// The work that callers have given up on, by a stall, a missed deadline or a cancel. It cannot be stopped: it holds its
+/// thread until it returns.
 final class AbandonedWork: Sendable {
     static let shared = AbandonedWork()
 
-    private let counts = OSAllocatedUnfairLock(initialState: (abandoned: 0, dropped: 0))
+    private struct State {
+        var held = 0
+        var dropped = 0
+        var waiting: [@Sendable () -> Void] = []
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
     private let willAbandon: @Sendable () -> Void
 
     /// `willAbandon` is for tests: called just before something abandoned is counted.
     init(willAbandon: @escaping @Sendable () -> Void = {}) { self.willAbandon = willAbandon }
 
-    /// Stalls and missed deadlines so far. It never goes down.
-    var count: Int { counts.withLock { $0.abandoned } }
-    /// Answers that came after their caller had gone on.
-    var droppedCount: Int { counts.withLock { $0.dropped } }
+    /// How much is still held. Goes down when it returns. Work that sees its cancel is in here only until its next piece.
+    var count: Int { state.withLock { $0.held } }
+    /// How much has returned after its caller had gone on.
+    var droppedCount: Int { state.withLock { $0.dropped } }
+
+    /// If at least `limit` are held: true, and `call` is called once, on any thread, when the next one has returned.
+    func isFull(limit: Int, whenOneReturns call: @escaping @Sendable () -> Void) -> Bool {
+        state.withLock {
+            guard $0.held >= limit else { return false }
+            $0.waiting.append(call)
+            return true
+        }
+    }
 
     fileprivate func abandon() {
         willAbandon()
-        counts.withLock { $0.abandoned += 1 }
+        state.withLock { $0.held += 1 }
     }
 
-    fileprivate func drop() { counts.withLock { $0.dropped += 1 } }
+    /// For work that finds its answer settled: somebody else did that, and called `abandon`.
+    fileprivate func drop() {
+        let calls = state.withLock { state in
+            state.held -= 1
+            state.dropped += 1
+            defer { state.waiting = [] }
+            return state.waiting
+        }
+        for call in calls { call() }
+    }
 }
 
 /// What blocking work is given, to be asked between pieces.
@@ -56,12 +81,12 @@ func runBlocking<Value: Sendable>(
     return try await withTaskCancellationHandler {
         if let stall { watch(answer, progress: progress, stall: stall, abandoned: abandoned) }
         DispatchQueue(label: "app.presenter.library.blocking", qos: .utility).async {
-            guard !answer.isSettled else { return } // cancelled before it began
+            guard !answer.isSettled else { return abandoned.drop() } // given up on before it began
             if !answer.settle(Result { try work(probe) }) { abandoned.drop() }
         }
         return try await answer.value()
     } onCancel: {
-        _ = answer.settle(.failure(CancellationError()))
+        _ = answer.settle(.failure(CancellationError()), ifWon: abandoned.abandon)
     }
 }
 
@@ -89,7 +114,7 @@ func withDeadline<Value: Sendable>(
     return try await withTaskCancellationHandler {
         try await answer.value()
     } onCancel: {
-        _ = answer.settle(.failure(CancellationError()))
+        _ = answer.settle(.failure(CancellationError()), ifWon: abandoned.abandon)
         task.cancel()
     }
 }
