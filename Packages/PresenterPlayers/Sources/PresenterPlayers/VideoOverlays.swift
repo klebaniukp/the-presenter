@@ -49,31 +49,66 @@ struct SafeModeOverlay: Equatable, Sendable {
 
     /// By slide number. The page source fills it when it opens.
     var slides: [Int: [SafeModeOverlay]] = [:]
+    /// How many videos of one slide play. Starting eight, one by one, held the main thread, and with it the clicker,
+    /// for 60 ms at most in 19 of 20 runs and once for 0.3 s; with ten the long stalls became common.
+    static let limit = 8
+    /// Videos of the visible slide beyond `limit`: not played.
+    private(set) var leftOut = 0
     private var playing: [Playing] = []
     private var isMuted = false
+    private var imageRect = CGRect.zero
+    /// Starts the videos after the first, one after the other.
+    private var adding: Task<Void, Never>?
 
     func show(page: Int, on layer: CALayer, imageRect: CGRect) {
         removeAll()
-        for overlay in slides[page] ?? [] {
-            let one = Playing(overlay)
-            playing.append(one)
-            withoutAnimation {
-                one.layer.frame = overlay.frame(in: imageRect)
-                layer.addSublayer(one.layer)
-            }
-            one.video.isMuted = isMuted
-            one.video.start(at: 1, loops: overlay.loops) { [weak self, weak one] event in
-                guard let one else { return }
-                switch event {
-                case .started: one.layer.player = one.video.player
-                case .failed: self?.drop(one) // the slide image stays
-                case .positionChanged, .ended: break // an ended video holds its last frame
+        self.imageRect = imageRect
+        let listed = slides[page] ?? []
+        leftOut = max(0, listed.count - Self.limit)
+        if leftOut > 0 {
+            PlayerLog.logger.error("slide \(page) has \(listed.count) videos, \(self.leftOut) of them not played")
+        }
+        guard let first = listed.first else { return }
+        var newest = add(first, on: layer)
+        adding = Task { [weak self] in
+            for overlay in listed.dropFirst().prefix(Self.limit - 1) {
+                // Started together they would hold the main thread much longer. A silent one is not waited for.
+                let patience = ContinuousClock.now + .milliseconds(250)
+                while self?.isStarting(newest) == true, ContinuousClock.now < patience, !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(5))
                 }
+                guard !Task.isCancelled, let self else { return }
+                newest = add(overlay, on: layer)
             }
         }
     }
 
+    /// Neither on the slide nor given up yet.
+    private func isStarting(_ one: Playing) -> Bool {
+        one.layer.player == nil && playing.contains { $0 === one }
+    }
+
+    private func add(_ overlay: SafeModeOverlay, on layer: CALayer) -> Playing {
+        let one = Playing(overlay)
+        playing.append(one)
+        withoutAnimation {
+            one.layer.frame = overlay.frame(in: imageRect)
+            layer.addSublayer(one.layer)
+        }
+        one.video.isMuted = isMuted
+        one.video.start(at: 1, loops: overlay.loops) { [weak self, weak one] event in
+            guard let one else { return }
+            switch event {
+            case .started: one.layer.player = one.video.player
+            case .failed: self?.drop(one) // the slide image stays
+            case .positionChanged, .ended: break // an ended video holds its last frame
+            }
+        }
+        return one
+    }
+
     func layout(imageRect: CGRect) {
+        self.imageRect = imageRect
         withoutAnimation {
             for one in playing { one.layer.frame = one.overlay.frame(in: imageRect) }
         }
@@ -86,6 +121,7 @@ struct SafeModeOverlay: Equatable, Sendable {
 
     /// The last pictures stay, as the slide does.
     func stop() {
+        adding?.cancel()
         for one in playing { one.video.stop() }
     }
 
@@ -95,6 +131,7 @@ struct SafeModeOverlay: Equatable, Sendable {
     }
 
     private func removeAll() {
+        adding?.cancel()
         for one in playing { one.remove() }
         playing = []
     }

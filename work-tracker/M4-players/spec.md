@@ -61,7 +61,7 @@ States: `idle → loading → ready → playing → stopped`. `stopped` is final
 }
 ```
 
-M2 puts `view` in its window at any size on black; content is aspect-fit and centred. The view needs no window to work. M2 implements `StageOutput`: in `attach` it hosts the view behind the curtain; on `detach` it may keep the view until `hideCurtain`. `showCurtain` always arrives before `stop`, so `currentFrame()` still works then. Sizes are passed in, not read from the view, because preloading happens before hosting.
+M2 puts `view` in its window at any size on black; content is aspect-fit and centred. The view needs no window to work. M2 implements `StageOutput`: in `attach` it hosts the view behind the curtain; on `detach` it may keep the view until `hideCurtain`. `showCurtain` always arrives before `stop`, so `currentFrame()` still works then. Sizes are passed in, not read from the view, because preloading happens before hosting. A mute set in `attach` does not last: the coordinator owns `isMuted`, and sets it again, unmuting too, on every cover change.
 
 ### Changes in `PresenterCore`
 
@@ -120,8 +120,10 @@ public typealias PlayerEventSink = @MainActor (PlayerEvent) -> Void
 
 ```swift
 @MainActor public protocol PlayerFactory: AnyObject {
-    /// Returns at once and touches no file. nil: nothing here plays this item.
-    func makePlayer(for item: Item, mode: PlaybackMode) -> (any Player)?
+    /// Returns at once. No file is opened or read; path metadata is read, which can wait on a slow volume.
+    /// Throws the reason when nothing here plays this item. (Changed in the review fix round, C14; the
+    /// coordinator code below still shows the first version's optional result.)
+    func makePlayer(for item: Item, mode: PlaybackMode) throws(PlayerError) -> any Player
 }
 
 @MainActor public protocol StageOutput: AnyObject {
@@ -418,3 +420,6 @@ Confirmed as built; later units follow them.
 - **C11, video as built** (orchestrator, after U6). A first frame that does not arrive within 5 s of the file being open fails with "slide not ready in time" (start and preload). A truncated file with its index at the front sends `started`, then `failed`. The video output buffer is not rotated; `currentFrame()` applies the track's transform (tested). Failure reasons: `.empty` for audio only, no enabled video track or no duration; `.unsupported` for tracks that are not playable; `.fileMissing`; `.unreadable` otherwise. `next`, `previous` or `goTo` on a loop rebuilds the looper. For M2: `AVPlayer` does not keep the display awake by default on macOS; the first `currentFrame()` in the process took 46 and 78 ms on the main thread in the coder's probes.
 - **C12, safe mode as built** (orchestrator, after U7). The manifest (provisional, version 1) has no mute flag: sound follows the player's `isMuted`. A listed image that is missing or refused gives a black slide and keeps the numbering; if no listed image is readable the deck fails and does not fall back to other images in the folder. An empty `slides` list or any version other than 1 falls back to folder order. A black slide still plays its videos. Manifest file names must stay inside the folder; the factory (U8) checks the folder itself. `currentFrame()` shows the slide image without overlay videos, so a curtain or freeze still shows the slide only (M2 decides whether that is enough). `VideoPlayer.player` is used by the overlays; U8 corrects its "For tests" comment.
 - **C13, known limit: editing the next deck's notes option discards its preload** (review finding K1). The deck then opens cold behind the curtain; the picture is right, only slower. Not fixed in M4, because the fix belongs in the M1 reducer (request a new preload when the held item's player-relevant fields change).
+- **C14, the factory says why** (review K2 to K4). `makePlayer` throws a `PlayerError`: `.unsupported` for PowerPoint, Keynote and HTML primaries, `.fileMissing` for a refused or missing path or safe mode without assets; the coordinator passes the reason on. The kind is checked first, so an engine item whose path also leaves the library reads "format not supported". "Known until M5 and M6" above therefore reads "throws `.unsupported`" where it says "returns nil".
+- **C15, the slide deadline** (review P1; corrects C2 as built). A running deadline restarts whenever any render ends, thumbnails included; a press never restarts it; a hung render still fails after 5 s, and a slide fails at the latest just under 10 s after its press.
+- **C16, video after the review** (V1 to V4; extends C11). A video starts at its first real frame and a loop repeats from there, so sound before the first picture is not heard. `started` waits about 30 ms after the layer reports ready, because the layer reports ready before it draws (a timing margin measured on one Mac, not a guarantee). A restarted loop keeps its old picture until the new one is there. `currentFrame()` is nil until `started`. Reference movies are refused at once ("video is only a link to another file"); a fragmented MP4 plays. A still that has to be drawn is capped at 4096 per side. Overlay videos start one after another, at most 8 per slide; the rest are logged as a count and readable as `VideoOverlays.leftOut` (M7's preflight should report them). The video test suite takes about 21 s, over the 15 s this spec asked for.

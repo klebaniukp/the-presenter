@@ -54,7 +54,7 @@ public final class PagedPlayer: StagePlayer {
 
     private var openTask: Task<Void, Never>?
     private var renderTask: Task<Void, Never>? // one at a time, so key mashing never builds a queue
-    private var deadline: (slide: Int, task: Task<Void, Never>)?
+    private var deadline: Task<Void, Never>? // runs only while a requested slide is awaited
     private var autoAdvance: Task<Void, Never>?
 
     private var isPreloading = false
@@ -301,8 +301,8 @@ public final class PagedPlayer: StagePlayer {
     // MARK: Timers
 
     private func startDeadline() {
-        deadline?.task.cancel()
-        deadline = (wanted, after(options.slideDeadline) { $0.fail(.tooSlow) })
+        deadline?.cancel()
+        deadline = after(options.slideDeadline) { $0.fail(.tooSlow) }
     }
 
     private func startAutoAdvance() {
@@ -311,7 +311,7 @@ public final class PagedPlayer: StagePlayer {
     }
 
     private func cancelTimers() {
-        deadline?.task.cancel()
+        deadline?.cancel()
         deadline = nil
         autoAdvance?.cancel()
         autoAdvance = nil
@@ -370,6 +370,10 @@ public final class PagedPlayer: StagePlayer {
             guard let self, phase != .stopped else { return }
             renderTask = nil
             log("rendered in \(ContinuousClock.now - began)", slide: slide)
+            // The renderer is alive but was busy with another slide or a thumbnail. The awaited slide is next and gets
+            // its full time, once: the restart cannot repeat without a new press. If this was that slide, showing it
+            // ends the deadline.
+            if deadline != nil { startDeadline() }
             then(self, result)
         }
     }
@@ -390,11 +394,7 @@ public final class PagedPlayer: StagePlayer {
                 pages[slide] = Page(image: old, size: size, error: old == nil ? error : nil)
             }
         }
-        if phase == .playing, shown != wanted {
-            if pages[wanted] != nil { return showWanted() }
-            // The renderer is alive but was busy with a slide nobody wants any more: the new slide gets its full time.
-            if let deadline, deadline.slide != wanted { startDeadline() }
-        }
+        if phase == .playing, shown != wanted, pages[wanted] != nil { return showWanted() }
         settlePreload()
         renderNext()
     }
