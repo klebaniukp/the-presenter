@@ -61,11 +61,12 @@ Central abstraction (refine in M1/M4): every playable item is driven through one
 ## Owner's answers (2026-12-22)
 - **macOS**: support macOS 15 (Sequoia) and, if it does not limit the design, macOS 14 (Sonoma). See "Target macOS" above for the one known limit (no CoreHID on 14).
 - **Clickers**: no house kit yet; the owner will choose and buy one. The per-clicker test matrix in spike S1 waits for that hardware.
-- **PowerPoint**: Microsoft PowerPoint for Mac 16.114.1 is installed on the development Mac (verified 2026-12-22 from the app bundle; it requires macOS 14.0+). Licence: most likely a student licence (owner, not verified).
+- **PowerPoint**: Microsoft PowerPoint for Mac 16.114.1 is installed on the development Mac (verified 2026-12-22 from the app bundle; it requires macOS 14.0+).
 - **Keynote**: about 1 deck in 15 is Keynote (owner). Keynote 14.5 is installed on the development Mac (verified 2026-12-22; requires macOS 14.0+).
 - **Product name**: The Presenter.
 
 ## Process
 - Task notes live in `work-tracker/<task>/` and **are committed** in this repository (owner, 2026-12-22). Rules: `.claude/rules/working-rules.md`.
 - Every change goes through a branch and a small pull request to `main`. Pull requests are opened by Claude and merged only by the owner. Follow-ups and problems found on the way become GitHub issues.
+- When something needs the owner (a decision, hardware, a permission prompt), flag it — a GitHub issue plus a line in the task's `progress.md` — and carry on with other work items. Stop only when the owner's input blocks everything that is left (owner, 2026-12-22).
 - Every part ships with tests. `swift test` must pass for each package a change touches.
