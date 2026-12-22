@@ -1,6 +1,7 @@
 @MainActor public protocol PlayerFactory: AnyObject {
-    /// Returns at once and touches no file. nil: nothing here plays this item.
-    func makePlayer(for item: Item, mode: PlaybackMode) -> (any Player)?
+    /// Returns at once: no file is opened or read. Path metadata may be read, to keep the path inside the library,
+    /// and that can wait on a slow or sleeping volume. Throws why there is no player; the operator reads it.
+    func makePlayer(for item: Item, mode: PlaybackMode) throws(PlayerError) -> any Player
 }
 
 @MainActor public protocol StageOutput: AnyObject {
@@ -46,9 +47,14 @@
 
     private func start(_ request: PlaybackRequest, muted: Bool) {
         if let old = current { stop(old.id) }
-        guard let player = takePreloaded(for: request) ?? factory.makePlayer(for: request.item, mode: request.mode) else {
-            controller?.send(.player(request.id, .failed(reason: PlayerError.unsupported.reason)))
-            return
+        let player: any Player
+        if let held = takePreloaded(for: request) {
+            player = held
+        } else {
+            do throws(PlayerError) { player = try factory.makePlayer(for: request.item, mode: request.mode) } catch {
+                controller?.send(.player(request.id, .failed(reason: error.reason)))
+                return
+            }
         }
         let id = request.id
         current = (id, player)
@@ -79,8 +85,9 @@
 
     private func preload(_ item: Item) {
         dropPreloaded()
-        guard let player = factory.makePlayer(for: item, mode: .primary) else {
-            controller?.send(.preloadFailed(item.id, reason: PlayerError.unsupported.reason))
+        let player: any Player
+        do throws(PlayerError) { player = try factory.makePlayer(for: item, mode: .primary) } catch {
+            controller?.send(.preloadFailed(item.id, reason: error.reason))
             return
         }
         let task = Task { [weak self] in
