@@ -41,6 +41,18 @@ public enum CloseCause: Equatable, Sendable {
     }
 }
 
+/// What the tool does with each signal while a window can be up.
+public enum SignalRules {
+    /// Closes the window: `CloseCause` knows each of them.
+    public static let handled = [SIGINT, SIGTERM, SIGHUP]
+    /// Would stop the process with its window on screen and every exit dead: Control-Z, background output.
+    public static let ignored = [SIGTSTP, SIGTTIN, SIGTTOU]
+    /// Control-\ and crashes: back to the default action, which ends the process at once. In a terminal,
+    /// Swift's crash reporter has taken these over. It stops every thread, and with them every exit, and
+    /// waits 30 s for a key, or without end once space is pressed.
+    public static let endAtOnce = [SIGQUIT, SIGABRT, SIGTRAP, SIGILL, SIGSEGV, SIGBUS, SIGFPE]
+}
+
 /// Seconds on two clocks. `wall` is the time of day, `steady` cannot be set and runs on during sleep.
 public protocol SpikeClock: Sendable {
     var wall: Double { get }
@@ -52,7 +64,7 @@ public protocol SpikeClock: Sendable {
 public protocol ExitSources: Sendable {
     /// False: the key could not be registered.
     @MainActor func registerHotKey(_ action: @escaping @Sendable () -> Void) -> Bool
-    /// Calls `action` with the signal number for SIGINT, SIGTERM and SIGHUP, never on the main thread.
+    /// Applies `SignalRules`. Calls `action` with the number of a handled signal, never on the main thread.
     @MainActor func watchSignals(_ action: @escaping @Sendable (Int32) -> Void)
     /// Calls `tick` about ten times a second, never on the main thread, until the process ends.
     @MainActor func startTimer(_ tick: @escaping @Sendable () -> Void)
