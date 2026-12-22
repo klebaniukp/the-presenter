@@ -142,12 +142,12 @@ final class ManualClock: Sendable {
     }
 }
 
-/// Holds a thread, as a volume that does not answer does.
+/// Holds threads until it is opened, for good, as a volume that does not answer does.
 final class Gate: Sendable {
     private let semaphore = DispatchSemaphore(value: 0)
     let wasOnMainThread = Record<Bool>()
     // The limit only turns a hang into a failure.
-    func block() { wasOnMainThread.add(pthread_main_np() != 0); _ = semaphore.wait(timeout: .now() + 20) }
+    func block() { wasOnMainThread.add(pthread_main_np() != 0); _ = semaphore.wait(timeout: .now() + 20); semaphore.signal() }
     func open() { semaphore.signal() }
 }
 
@@ -160,6 +160,55 @@ final class Gate: Sendable {
         }
         try? await Task.sleep(for: .milliseconds(1))
     }
+}
+
+/// Closes the sessions of a test and then removes its folders, whatever the test does. Not left to `deinit`: a save that
+/// is still under way makes a removed folder again, and the last test's `deinit` may come after the end of the process.
+final class CleanUp: Sendable {
+    @TaskLocal static var current: CleanUp?
+    @MainActor private var sessions: [(session: ShowSession, clock: ManualClock)] = []
+    private let folders = Record<TemporaryFolder>()
+
+    @MainActor func add(_ session: ShowSession, _ clock: ManualClock = ManualClock()) { sessions.append((session, clock)) }
+    func add(_ folder: TemporaryFolder) { folders.add(folder) }
+
+    @MainActor func run() async {
+        for (session, clock) in sessions {
+            await session.close()
+            await eventually("an attempt to open has ended") {
+                clock.pass(0.25)
+                return !session.isOpening
+            }
+        }
+        sessions = []
+        for folder in folders.values {
+            folder.remove()
+            #expect(!FileManager.default.fileExists(atPath: folder.url.path(percentEncoded: false)), "a folder is left")
+        }
+    }
+}
+
+struct CleansUp: SuiteTrait, TestTrait, TestScoping {
+    let isRecursive = true
+
+    func provideScope(for test: Test, testCase: Test.Case?, performing function: @concurrent @Sendable () async throws -> Void) async throws {
+        guard testCase != nil else { return try await function() } // the suite itself
+        let cleanUp = CleanUp()
+        do {
+            try await CleanUp.$current.withValue(cleanUp) { try await function() }
+        } catch {
+            await cleanUp.run()
+            throw error
+        }
+        await cleanUp.run()
+    }
+}
+
+extension Trait where Self == CleansUp { static var cleansUp: Self { Self() } }
+
+/// Keeps an actor's queue busy, as a file call that does not answer does.
+extension Library {
+    func hold(_ gate: Gate) { gate.block() }
 }
 
 /// A session in a folder of its own, with fakes around it and a real library unless the test gives another `open`.
@@ -181,7 +230,7 @@ final class Gate: Sendable {
     }
 
     init(_ state: ShowState? = nil, in folder: TemporaryFolder? = nil, open: @escaping Open = realOpen,
-         resumeError: (any Error)? = nil, willWrite: @escaping @Sendable () -> Void = {}) throws {
+         resumeError: (any Error)? = nil, willWrite: @escaping @Sendable () -> Void = {}, isHeld: Bool = true) throws {
         let folder = try folder ?? TemporaryFolder()
         self.folder = folder
         let file = ShowFile(url: folder.showFile)
@@ -204,6 +253,7 @@ final class Gate: Sendable {
                 await library.resumeUnfinished()
             },
             sleep: { [clock] in try await clock.sleep($0) }, note: { [journal] in journal.add("log: \($0)") })
+        if isHeld { CleanUp.current?.add(session, clock) }
     }
 
     /// For an `open` that says `inUse` each time: launches, and lets the time to open run out.

@@ -16,7 +16,7 @@ private func bytes(_ rig: Rig) throws -> Data { try Data(contentsOf: rig.folder.
     return rig
 }
 
-@MainActor @Suite(.timeLimit(.minutes(1))) struct LaunchTests {
+@MainActor @Suite(.timeLimit(.minutes(1)), .cleansUp) struct LaunchTests {
     // MARK: Order
 
     @Test func theOrderOfALaunch() async throws {
@@ -245,8 +245,7 @@ private func bytes(_ rig: Rig) throws -> Data { try Data(contentsOf: rig.folder.
         #expect(rig.session.state.show.queue[0].preflight.status == .red) // caught up: the entry is not there
         #expect(rig.session.state.playback?.id == playback) // the stage went on
         #expect(rig.calls.count { $0 == "resume" } == 1)
-        #expect(rig.session.status.isSaving)
-        await eventually("saved") { rig.saved.values.last == rig.session.state }
+        await eventually("saved") { rig.session.status.isSaving && rig.saved.values.last == rig.session.state }
     }
 
     /// The show file is the other copy's from the start, though that is only known later.
@@ -367,11 +366,12 @@ private func bytes(_ rig: Rig) throws -> Data { try Data(contentsOf: rig.folder.
         let places = Rig.places(in: folder), output = FakeOutput()
         let factory = OwnPlayerFactory(libraryRoot: places.libraryRoot, outputPixelSize: CGSize(width: 160, height: 90))
         let session = ShowSession(places: places, factory: factory, output: output)
+        CleanUp.current?.add(session)
         await session.launch()
         await eventually("black") { session.state.content == .empty }
         #expect(output.notices == [.playbackFailed(Item.L.id, .primary, reason: PlayerError.fileMissing.reason)])
         #expect(session.state.show.loop?.preflight.status == .red)
-        await session.library?.close()
+        await session.close()
     }
 
     @Test func anItemWithoutAnEntryStaysWithARedBadge() async throws {
@@ -423,11 +423,12 @@ private func bytes(_ rig: Rig) throws -> Data { try Data(contentsOf: rig.folder.
         try Data(waiting.utf8).write(to: record)
 
         let session = ShowSession(places: places, factory: FakeFactory(Record()), output: FakeOutput())
+        CleanUp.current?.add(session)
         await session.launch()
         await eventually("checked") {
             (try? String(contentsOf: record, encoding: .utf8))?.contains("\"processing\":\"done\"") == true
         }
-        await session.library?.close()
+        await session.close()
     }
 
     @Test func anEditSendsOneChangeAndNoneWhenNothingDiffers() async throws {
