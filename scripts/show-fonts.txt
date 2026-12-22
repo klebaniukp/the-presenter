@@ -1,0 +1,24 @@
+# The fonts that a show computer must have. `presenter-fonts check` reads this list.
+# One name a line, the family name or the full name. "#" starts a comment; blank lines are ignored.
+
+# Office's default theme family
+Aptos
+Aptos Display
+Aptos Narrow
+
+# The older default theme
+Calibri
+Calibri Light
+Cambria
+
+# Common in decks
+Arial
+Times New Roman
+Courier New
+Verdana
+Georgia
+Trebuchet MS
+Tahoma
+Consolas
+Century Gothic
+Wingdings
