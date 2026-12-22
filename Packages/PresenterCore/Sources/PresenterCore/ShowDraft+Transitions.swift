@@ -21,8 +21,8 @@ extension ShowDraft {
         state.content = .transitioning(Transition(from: from, to: playback, anchorBefore: anchorBefore))
         if source == .item, state.show.queue.contains(where: { $0.id == item.id }) { state.queueAnchor = item.id }
         if let held = state.preload, held.itemID == item.id {
-            // Prepared from a file that has been replaced since: `start` must not use it.
-            if held.libraryPath != item.libraryPath { effects.append(.cancelPreload(held.itemID)) }
+            // Prepared from something the item no longer is: `start` must not use it.
+            if held.inputs != item.playerInputs(for: .primary) { effects.append(.cancelPreload(held.itemID)) }
             state.preload = nil
         }
         effects.append(.start(PlaybackRequest(id: id, item: item, mode: mode, slide: start, loops: source != .item)))
