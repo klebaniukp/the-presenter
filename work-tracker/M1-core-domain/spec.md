@@ -4,6 +4,8 @@ Planner, 2026-12-22. Labels: **verified** = I ran it in a scratch package on thi
 
 The code blocks below are the design. They were compiled and exercised together, and the state table is their printed output, not a hand-written guess. Developers type them in unit by unit and write the tests listed; a deviation goes in `decisions.md` with its reason.
 
+The fixes of the M1 review (`agents/fix-review-report.md`) changed the design table, contracts, state table and edge cases below. The code blocks under "Units of work" are the design as first built and were not rewritten: where they differ, the sources are right.
+
 ## Goal and non-goals
 
 Goal: a pure Swift package that decides what the stage does next, for every input, operator command, player event and timeout, with tables that prove it.
@@ -29,8 +31,8 @@ No product code. P0.0's spec creates `Packages/PresenterCore` with `PresenterCor
 | Failure ladder: item, item safe mode, situational (if armed), its safe mode, loop, its safe mode, empty (black) | Strictly downwards, so at most 6 timeouts and never a cycle. It never starts the next speaker by itself | |
 | The old player is stopped when a transition begins, behind the curtain | At most one live player plus one preload; two PowerPoint shows at once is untested (S5) | Keep the loop running until the deck is up: nicer, can be added in `begin` after S5 |
 | Playback holds a copy of its `Item` | A removed item keeps playing and can still recover | |
-| `queueAnchor` = last queue item started; "next" is the one after it. If removed, it steps back to the nearest earlier item still queued | Survives edits and reordering | Index into the queue |
-| `lastPresented` = item and slide of the last deck left | Serves "return to slide N" and crash recovery | |
+| `queueAnchor` = last queue item started; "next" is the one after it. If removed, it steps back to the nearest earlier item still queued; if that item is still on stage or starting and is put back, it is the anchor again. A start the operator cancels before it was visible does not count: the anchor returns to what it was (kept in `Transition.anchorBefore`). A start that fails does count | Survives edits and reordering; no speaker is skipped unseen | Index into the queue |
+| `lastPresented` = item and slide of the last deck left; a deck that was never visible is not recorded | Serves "return to slide N" and crash recovery | |
 
 Added to the plan's lists, with reasons: player event `started` (the plan has no signal for "slide 1 is visible"), command `confirmEnd` (the operator confirm), events `timerFired`, `showEdited`, `preloadFailed`.
 
@@ -40,20 +42,20 @@ Added to the plan's lists, with reasons: player event `started` (the plan has no
 
 For later milestones (put these in the M4 brief):
 
-1. `started` means the requested slide is really visible behind the curtain. Position reports before it do not open the curtain.
+1. `started` means the requested slide is really visible behind the curtain. Position reports before it do not open the curtain and do not change the requested slide, which a safe-mode retry and the resume point use. Only their slide count is kept: it is true whatever the slide, while `isAtEnd` belongs to the reported slide.
 2. `Position.slide` is 1-based and counts slides in file order. Safe-mode images use the same numbering, hidden slides included, or crash recovery shows the wrong slide.
-3. `isAtEnd` means "the next Next would end the deck", so with builds left on the last slide it is false. If unknown, leave it false and send `ended`.
+3. `isAtEnd` means "the next Next would end the deck", so with builds left on the last slide it is false. If unknown, leave it false and send `ended`. The core clears it itself when it sends `previous` or `goTo`, so a Next that arrives before the position report goes to the player.
 4. `ended` and `failed` may arrive at any time, twice or late.
 5. The handler returns at once. It must not wait for a player. Effects are handled in order.
 6. `showCurtain(.asSeen)`: cover the output with a still of what the audience sees now, including black. `.lastFrame(id)`: that player's last frame. Both can repeat. `setCover` is a separate layer above the curtain.
 7. `stop` for an unknown player and `cancelTimer` for a fired timer do nothing.
-8. `start` uses the preloaded player when the item id matches, otherwise loads cold. `start` during a preload must not wait for ever; the timeout covers it.
+8. `start` uses the preloaded player when the item id matches, otherwise loads cold. If the item's `libraryPath` has changed since the preload, `cancelPreload` comes before `start`. `start` during a preload must not wait for ever; the timeout covers it.
 9. `loops == true` for loop and situational. If such a player still sends `ended`, its last frame stays; there is no restart cycle.
 10. The core puts no timeout on `send`. A player that hangs on Next must report `failed` itself (M5, M6, M9).
-11. `log` carries the whole event. The backend logs ids, not titles or paths, and adds the timestamp.
+11. `log` carries the whole event. The backend logs ids only, never titles, paths or failure reasons, and adds the timestamp.
 12. `persist` means "save the state passed with this effect", off the main thread; when saves pile up only the newest matters.
 
-**Persistence.** Envelope `{version, savedAt, state}`, sorted keys, version 1. Saved whenever the state changes, slide changes included. 100 items are 24 KB and take under 1 ms to encode in a debug build (verified). Restore keeps the show, queue anchor and last deck, puts nothing on stage, and reports `interrupted` (item and slide) if a deck was on. The app then sends `returnTo(item, slide)` or `goLoop`. Any change to stored types needs a version decision: adding a non-optional field makes old files unreadable.
+**Persistence.** Envelope `{version, savedAt, state}`, sorted keys, version 1. Saved whenever the state changes, slide changes included. 100 items are 24 KB and take under 1 ms to encode in a debug build (verified). Restore keeps the show, queue anchor and last deck, puts nothing on stage, and reports `interrupted` (item and slide) if a deck was on or starting. For a deck on stage, `lastPresented` is that same deck. For one that was only starting, `interrupted` is that deck at the requested slide and `lastPresented` stays the deck the audience last saw, so the app can offer the one and mention the other; the queue anchor is then the one from before that start, as when the operator cancels it, so Next in queue starts that deck and does not skip it. The app then sends `returnTo(item, slide)` or `goLoop`. A starting deck that was also removed from the queue can no longer be started by id after a restore. A file whose `lastToken` is above 2^53 is corrupt: no show counts that far, and counting on could overflow. Any change to stored types needs a version decision: adding a non-optional field makes old files unreadable.
 
 ## State table (this is the test table)
 
@@ -71,7 +73,7 @@ Fixture: loop `L`, situational `S` (armed), queue `A, B, C`; all have safe mode;
 | BP, BT | P or T, then black |
 | FP, FX | P or X, then freeze |
 
-Reading a cell: `A4` = A on slide 4; `to A1` = starting A at slide 1; `s` = safe mode; `+black`/`+frozen` = cover; `– reason` = ignored, state unchanged, only a log effect. Every `to …` cell also emits curtain, stop (if something was on), start and a timeout. Player and timer events use the current id unless marked stale.
+Reading a cell: `A4` = A on slide 4; `not at end` = `isAtEnd` cleared; `count` = only the slide count is taken from the report; `to A1` = starting A at slide 1; `s` = safe mode; `+black`/`+frozen` = cover; `– reason` = ignored, state unchanged, only a log effect. Every `to …` cell also emits curtain, stop (if something was on), start and a timeout. Player and timer events use the current id unless marked stale. In T and BT nobody has seen A yet, so every operator command that starts something else first returns the queue anchor to what it was before A.
 
 | Event | N | L | S | T | TL |
 |---|---|---|---|---|---|
@@ -87,7 +89,7 @@ Reading a cell: `A4` = A on slide 4; `to A1` = starting A at slide 1; `s` = safe
 | freeze | – nothingToShow | L1 +frozen | S1 +frozen | to A1 +frozen | to L1 +frozen |
 | confirmEnd | – noEndGuard | – noEndGuard | – noEndGuard | – noEndGuard | – noEndGuard |
 | started(5) | – stale | – stale | – stale | A5 (pre B) | L5 |
-| positionChanged(5) | – stale | L5 | S5 | to A5 | to L5 |
+| positionChanged(5) | – stale | L5 | S5 | to A1 (count) | to L1 (count) |
 | ended | – stale | L1 ended (curtain:last) | S1 ended (curtain:last) | to A1s | to L1s |
 | failed | – stale | to L1s | to S1s | to A1s | to L1s |
 | stale failed | – stale | – stale | – stale | – stale | – stale |
@@ -97,14 +99,14 @@ Reading a cell: `A4` = A on slide 4; `to A1` = starting A at slide 1; `s` = safe
 | Event | P | E | G | X |
 |---|---|---|---|---|
 | next | A4 (send next) | A10 guard | to B1 | A10 ended guard |
-| previous | A4 (send previous) | A10 (send previous) | A10 (send previous) | to A10 |
+| previous | A4 (send previous) | A10 not at end (send previous) | A10 not at end (send previous) | to A10 |
 | black | A4 +black | A10 +black | A10 +black | A10 ended +black |
 | goLoop | to L1 | to L1 | to L1 | to L1 |
 | goSituational | to S1 | to S1 | to S1 | to S1 |
 | goNextInQueue | to B1 | to B1 | to B1 | to B1 |
 | goItem(A) | – alreadyThere | – alreadyThere | – alreadyThere | to A1 |
 | goItem(C) | to C1 | to C1 | to C1 | to C1 |
-| returnTo(A,7) | A4 (send goTo(slide: 7)) | A10 (send goTo(slide: 7)) | A10 (send goTo(slide: 7)) | to A7 |
+| returnTo(A,7) | A4 (send goTo(slide: 7)) | A10 not at end (send goTo(slide: 7)) | A10 not at end (send goTo(slide: 7)) | to A7 |
 | freeze | A4 +frozen | A10 +frozen | A10 +frozen | A10 ended +frozen |
 | confirmEnd | – noEndGuard | – noEndGuard | to B1 | – noEndGuard |
 | started(5) | – stale | – stale | – stale | – stale |
@@ -129,7 +131,7 @@ Reading a cell: `A4` = A on slide 4; `to A1` = starting A at slide 1; `s` = safe
 | freeze | – nothingToShow | – nothingToShow | A4 | A10 ended |
 | confirmEnd | – noEndGuard | – noEndGuard | – noEndGuard | – noEndGuard |
 | started(5) | – stale | A5 +black (pre B) | – stale | – stale |
-| positionChanged(5) | A5 +black | to A5 +black | A5 +frozen | – stale |
+| positionChanged(5) | A5 +black | to A1 +black (count) | A5 +frozen | – stale |
 | ended | A4 ended +black (curtain:last) | to A1s +black | A4 ended +frozen (curtain:last) | – stale |
 | failed | to A4s +black | to A1s +black | to A4s +frozen | – stale |
 | stale failed | – stale | – stale | – stale | – stale |
@@ -160,11 +162,16 @@ Policies, from E with the guard off, on Next. From P on `ended` the results are 
 | Item fails under black or freeze | Recovers underneath; the cover stays |
 | Deck ends under black or freeze | Policy waits; Next after revealing applies it |
 | Previous after the deck ended | Deck starts again at its last slide |
+| Previous or `returnTo` after a deck ended in safe mode | Starts again in safe mode; `goItem` tries the real player |
+| Next right after Previous or `returnTo` on the last slide | Sent to the player; the deck does not end |
+| Item on stage or starting is removed, then put back | The queue goes on after it; it is not played or preloaded again |
+| Operator cancels a queue item that was never visible | It does not count as presented: Next in queue starts it again |
 | Failure after `ended` | Ignored; the curtain already holds the last frame |
 | Preload fails | Notice, no retry; the real start still tries, then degrades |
 | No loop configured | Empty (black) and a notice |
-| Corrupt or newer file | Moved aside as `<name>.unreadable-<seconds>`, reported to the app, show starts empty |
-| Duplicate queue ids, zero or NaN durations | Fixed by `Show.normalized()` on every way in |
+| Corrupt or newer file | Moved aside as `<name>.unreadable-<seconds>-<UUID>`, so two in one second are both kept; reported to the app, show starts empty |
+| Duplicate queue ids, unusable, very short or very long durations | Fixed by `Show.normalized()` on every way in: end guard 0.1 to 60 s, transition timeout 1 to 300 s, values outside become the nearest limit. Zero, negative, NaN and infinite: guard off, timeout 10 s |
+| One id used in two of loop, situational and queue | Not handled: ids are unique across the show, and ingest (M7) must ensure it |
 
 ## Risks
 
