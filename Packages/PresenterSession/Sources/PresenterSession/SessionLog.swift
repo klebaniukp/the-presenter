@@ -5,10 +5,7 @@ enum SessionLog {
     /// Ids, names of cases and numbers only: never a title, a path or a failure reason.
     static let logger = Logger(subsystem: "app.presenter", category: "session")
 
-    static func record(_ entry: LogEntry) {
-        let line = line(for: entry)
-        logger.notice("\(line, privacy: .public)")
-    }
+    static func record(_ line: String) { logger.notice("\(line, privacy: .public)") }
 
     static func line(for entry: LogEntry) -> String {
         let outcome = switch entry.outcome {
