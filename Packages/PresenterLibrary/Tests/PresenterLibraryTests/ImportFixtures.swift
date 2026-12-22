@@ -75,10 +75,11 @@ final class Gate: Sendable {
     func waitUntilEntered() async throws { try await eventually { entered.withLock { $0 } } }
 }
 
-func eventually(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-    let end = ContinuousClock.now + .seconds(5)
+func eventually(within seconds: Int = 5, _ condition: () -> Bool,
+                sourceLocation: SourceLocation = #_sourceLocation) async throws {
+    let end = ContinuousClock.now + .seconds(seconds)
     while !condition() {
-        try #require(ContinuousClock.now < end, "condition not met in 5 s", sourceLocation: sourceLocation)
+        try #require(ContinuousClock.now < end, "condition not met in \(seconds) s", sourceLocation: sourceLocation)
         try await Task.sleep(for: .milliseconds(5))
     }
 }
