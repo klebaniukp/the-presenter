@@ -48,16 +48,6 @@ struct LibraryRecord: Codable, Equatable, Sendable {
         return record
     }
 
-    /// The record of the item folder `folder`, which is named after its id: another id would point the entry's paths
-    /// at another folder. No link is followed to see where the content leads; `OwnPlayerFactory` does that.
-    static func read(in folder: URL) throws(LibraryRecordError) -> LibraryRecord {
-        let file = folder.appendingPathComponent(LibraryPaths.recordName, isDirectory: false)
-        guard let data = try? Data(contentsOf: file) else { throw .damaged }
-        let record = try decode(data)
-        guard folder.lastPathComponent == record.id.rawValue.uuidString else { throw .outsideFolder }
-        return record
-    }
-
     func encoded() throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]

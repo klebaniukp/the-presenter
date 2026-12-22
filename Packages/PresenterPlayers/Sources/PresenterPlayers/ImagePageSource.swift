@@ -23,7 +23,7 @@ actor ImagePageSource: PageSource {
     func open() async throws(PlayerError) -> Int {
         var isFolder: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder) else { throw .fileMissing }
-        files = isFolder.boolValue ? try Self.images(in: url) : [url]
+        files = isFolder.boolValue ? try PagedPlayer.imageFiles(in: url) : [url]
         guard !files.isEmpty else { throw .empty }
         return files.count
     }
@@ -57,26 +57,6 @@ actor ImagePageSource: PageSource {
 
     func notes(for page: Int) async -> String? { nil }
 
-    /// Regular, visible files with an image type ImageIO reads, numbers in number order.
-    private static func images(in folder: URL) throws(PlayerError) -> [URL] {
-        let entries: [URL]
-        do {
-            entries = try FileManager.default.contentsOfDirectory(
-                at: folder.resolvingSymlinksInPath(), includingPropertiesForKeys: [.isRegularFileKey], options: .skipsHiddenFiles)
-        } catch { throw .unreadable }
-        let readable = Set(CGImageSourceCopyTypeIdentifiers() as? [String] ?? [])
-        return entries.filter { entry in
-            // A symbolic link is not a regular file, so none can lead out of the folder.
-            guard (try? entry.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
-                  let type = UTType(filenameExtension: entry.pathExtension) else { return false }
-            return type.conforms(to: .image) && readable.contains(type.identifier)
-        }.sorted {
-            let (a, b) = ($0.lastPathComponent, $1.lastPathComponent)
-            let order = a.localizedStandardCompare(b)
-            return order == .orderedSame ? a < b : order == .orderedAscending
-        }
-    }
-
     /// Drawn into a bitmap of our own, so that nothing is left to decode when it is displayed.
     private static func decoded(_ image: CGImage) -> CGImage? {
         func context(_ space: CGColorSpace) -> CGContext? {
@@ -95,5 +75,26 @@ extension PagedPlayer {
     /// An image file, or a folder of images as a deck. Touches no file until preload or start.
     public static func images(url: URL, outputSize: CGSize, options: PagedOptions = .init()) -> PagedPlayer {
         PagedPlayer(source: ImagePageSource(url: url), outputSize: outputSize, options: options)
+    }
+
+    /// The files that `images(url:)` shows for a folder, in slide order: regular, visible files with an image type
+    /// ImageIO reads, numbers in number order. It reads the disk.
+    public nonisolated static func imageFiles(in folder: URL) throws(PlayerError) -> [URL] {
+        let entries: [URL]
+        do {
+            entries = try FileManager.default.contentsOfDirectory(
+                at: folder.resolvingSymlinksInPath(), includingPropertiesForKeys: [.isRegularFileKey], options: .skipsHiddenFiles)
+        } catch { throw .unreadable }
+        let readable = Set(CGImageSourceCopyTypeIdentifiers() as? [String] ?? [])
+        return entries.filter { entry in
+            // A symbolic link is not a regular file, so none can lead out of the folder.
+            guard (try? entry.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+                  let type = UTType(filenameExtension: entry.pathExtension) else { return false }
+            return type.conforms(to: .image) && readable.contains(type.identifier)
+        }.sorted {
+            let (a, b) = ($0.lastPathComponent, $1.lastPathComponent)
+            let order = a.localizedStandardCompare(b)
+            return order == .orderedSame ? a < b : order == .orderedAscending
+        }
     }
 }
