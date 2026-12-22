@@ -68,3 +68,34 @@ Mutations of `PagedPlayer.swift`, each restored; SHA-256 is the same before and 
 - The default clock (`Task.sleep`) is not exercised; every test uses the manual one.
 - Log output was not read back.
 - macOS 14 and 15.
+
+## Fix round (review)
+
+2026-12-22, branch `feat/m4-9-review-paged`, not committed. Finding 1 of `review-paged.md`.
+
+**Correction to item 1 of "Differences from the spec" above.** The code restarted the deadline only if the wanted slide had changed since the clock started, and never after a thumbnail. My hand-back summary said it restarts whenever the renderer finishes another slide; that was wrong, and spec C2 took it over. The code now does what C2 says.
+
+**Change.** `PagedPlayer.swift`: a running deadline restarts whenever any render ends, thumbnails included, in the one place where all renders end. The deadline no longer needs to remember its slide. The awaited slide is always rendered next, so without a new press there is at most one restart: the limit of just under 10 s holds, and a hang in the first render still fails after 5 s. A press still does not restart the clock.
+
+**Tests.** `PagedPlayerTests.swift`: the manual clock can now let time pass (`advance`). Three new tests, each with a neighbour (Next, Back, Back) and with a thumbnail (a jump, two more thumbnails queued) in the renderer:
+
+- `aSlideIsNotChargedForAnotherRender`: 3 s and 3 s; the slide is shown.
+- `aHungSlideFailsWithinTenSecondsOfThePress`: the other render ends at 4.75 s, the slide hangs; nothing at 9.5 s, `failed` at 9.75 s.
+- `aHangInTheOtherRenderFailsAfterFiveSeconds`.
+
+| Check | Result |
+|---|---|
+| `swift build --package-path Packages/PresenterPlayers` | `Build complete!`, no warnings |
+| `swift test --package-path Packages/PresenterPlayers`, three times | exit 0 each, 103 tests (100 before) in 8 suites, 9.094 / 8.968 / 9.088 s |
+| `PagedPlayerTests` alone, 8 more times | all passed, 0.13 to 0.15 s |
+| `grep -rn "try!\|fatalError\|as!" Packages/PresenterPlayers/Sources` | empty |
+
+| `PagedPlayer.swift` changed to | Result |
+|---|---|
+| the version before the fix | `aSlideIsNotChargedForAnotherRender` and `aHungSlideFailsWithinTenSecondsOfThePress` fail, both cases each (8 issues) |
+| no restart after a thumbnail | the thumbnail cases of the same two tests fail |
+| every press restarts the clock | `pressingAgainDoesNotExtendTheDeadlineOfAHungRender` fails |
+
+`aHangInTheOtherRenderFailsAfterFiveSeconds` passes with and without the fix: it guards behaviour that must not change. The file was restored after each, same SHA-256 (`32f07b58...`).
+
+Not verified: the reviewer's real-time runs (slow PDF, real 5 s clock) were not repeated; the tests use the manual clock.
