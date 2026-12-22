@@ -37,3 +37,8 @@ func coverage(_ bounds: CGRect, of display: CGRect) -> Double {
     guard area > 0, !overlap.isNull else { return 0 }
     return Double(overlap.width * overlap.height / area)
 }
+
+/// `bounds` in AppKit coordinates, whose origin is at the bottom left of the main display.
+public func appKitFrame(_ bounds: CGRect, mainDisplayHeight: CGFloat) -> CGRect {
+    CGRect(x: bounds.minX, y: mainDisplayHeight - bounds.maxY, width: bounds.width, height: bounds.height)
+}

@@ -1,4 +1,4 @@
-Status: planning (2026-12-22)
+Status: static stage implemented and reviewed (2026-12-22), three pull requests open; the live stage waits for the owner (issue #24)
 
 # S4 Output window + curtain (spike)
 
