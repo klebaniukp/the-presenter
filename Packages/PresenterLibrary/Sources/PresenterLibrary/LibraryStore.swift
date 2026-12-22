@@ -349,9 +349,14 @@ extension LibraryID {
     var log: String { rawValue.uuidString }
 }
 
-/// The issue that only the library reports. The text is that of the catalogue.
+/// The issues that only the library reports.
 extension PreflightIssue {
     static let checkCrashed = PreflightIssue(
         id: "check.crashed", severity: .red,
         text: "Checking this file stopped the app twice. Do not use it without a test.", slides: [])
+    /// In place of `assets.missing`, which would be untrue. A note: the item is as safe as before.
+    static let assetsKept = PreflightIssue(
+        id: "assets.kept", severity: .note,
+        text: "No new safe-mode copy could be made, so the earlier one is still used. "
+            + "If the disk is nearly full, make room and check again.", slides: [])
 }
