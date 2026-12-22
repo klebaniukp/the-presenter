@@ -34,7 +34,7 @@ struct AssetWriter: Sendable {
     var limits = LibraryLimits()
     var abandoned = AbandonedWork.shared
     var makePlayer: MakePlayer = AssetWriter.player
-    var freeSpace: @Sendable (URL) throws -> Int64 = AssetWriter.freeSpace
+    var freeSpace: @Sendable (URL) throws -> Int64 = FileCopier.freeSpace
 
     /// For PDF, images and video. Of the other kinds nothing is checked here.
     func process(_ job: ProcessingJob) async throws(CancellationError) -> ProcessingOutcome {
@@ -75,13 +75,6 @@ struct AssetWriter: Sendable {
         }
     }
 
-    /// What the disk of `folder` has free. The figure for important use is 0 on some disks, so the plain one counts too.
-    static func freeSpace(at folder: URL) throws -> Int64 {
-        let values = try folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey,
-                                                         .volumeAvailableCapacityKey])
-        return max(values.volumeAvailableCapacityForImportantUsage ?? 0, Int64(values.volumeAvailableCapacity ?? 0))
-    }
-
     // MARK: PDF and images
 
     private func deck(_ job: ProcessingJob, _ player: any DrawingPlayer,
@@ -98,7 +91,7 @@ struct AssetWriter: Sendable {
         var files: [URL] = []
         if job.kind == .images {
             let content = job.content
-            guard let listed = try await offMain({ _ in Self.imageFiles(in: content) }) else {
+            guard let listed = try await offMain({ _ in (try? PagedPlayer.imageFiles(in: content)) ?? [] }) else {
                 return outcome([.checkTimeout], isComplete: false)
             }
             files = listed
@@ -251,24 +244,6 @@ struct AssetWriter: Sendable {
     }
 
     // MARK: Helpers
-
-    /// The image files in the order `PagedPlayer.images` shows them, chosen by its rules: the player does not say
-    /// which file a slide is.
-    private static func imageFiles(in folder: URL) -> [URL] {
-        let entries = (try? FileManager.default.contentsOfDirectory(
-            at: folder.resolvingSymlinksInPath(), includingPropertiesForKeys: [.isRegularFileKey],
-            options: .skipsHiddenFiles)) ?? []
-        let readable = Set(CGImageSourceCopyTypeIdentifiers() as? [String] ?? [])
-        return entries.filter { entry in
-            guard (try? entry.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
-                  let type = UTType(filenameExtension: entry.pathExtension) else { return false }
-            return type.conforms(to: .image) && readable.contains(type.identifier)
-        }.sorted {
-            let (a, b) = ($0.lastPathComponent, $1.lastPathComponent)
-            let order = a.localizedStandardCompare(b)
-            return order == .orderedSame ? a < b : order == .orderedAscending
-        }
-    }
 
     @MainActor private static func mute(_ player: any DrawingPlayer) { player.isMuted = true }
 

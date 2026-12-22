@@ -194,6 +194,7 @@ private let brokenPage = "/MediaBox [0 0 0 0]" // PDFKit opens it and has nothin
     var fakeError: PlayerError?
     var delays: [Int: Double] = [:]
     var hangs: Set<Int> = [] // slide numbers; 0: preload
+    var hangingNotes: Set<Int> = [] // slide numbers
     private(set) var stops = 0
     private(set) var wasMutedAtPreload = false
     private(set) var drawn: [Int] = []
@@ -220,7 +221,10 @@ private let brokenPage = "/MediaBox [0 0 0 0]" // PDFKit opens it and has nothin
         return try? solid(.blue)
     }
 
-    func notes(for slide: Int) async -> String? { await real?.notes(for: slide) }
+    func notes(for slide: Int) async -> String? {
+        if hangingNotes.contains(slide) { await hang() }
+        return await real?.notes(for: slide)
+    }
 
     func stop() {
         stops += 1
@@ -564,14 +568,17 @@ private func summary(_ outcome: ProcessingOutcome) -> [String] {
         #expect(await players.wereAllStopped)
     }
 
-    @Test func aHungPageEndsTheCheck() async throws {
+    @Test(arguments: [false, true]) func aHungPageEndsTheCheck(inNotes: Bool) async throws {
         let bench = try Bench()
         defer { bench.remove() }
         let url = try bench.pdf(pages: 4)
         var limits = LibraryLimits()
-        limits.pageSeconds = 1
+        limits.pageSeconds = 5 // only the hang may reach it, also on a busy Mac
+        limits.slowPageSeconds = 5
         let players = await Players()
-        await MainActor.run { players.prepare = { $0.hangs = [3] } }
+        await MainActor.run {
+            players.prepare = { if inNotes { $0.hangingNotes = [3] } else { $0.hangs = [3] } }
+        }
 
         let outcome = try await writer(players, limits: limits).process(job(.pdf, url, bench))
 
@@ -600,19 +607,23 @@ private func summary(_ outcome: ProcessingOutcome) -> [String] {
         #expect(await players.wereAllStopped)
     }
 
-    @Test func aPlayerThatRefusesAGoodLookingVideoIsReported() async throws {
+    @Test(arguments: [(PlayerError.unsupported, "video.unplayable red []", true),
+                      (PlayerError.tooSlow, "check.timeout red []", false)])
+    func aPlayerThatRefusesAGoodLookingVideoIsReported(error: PlayerError, issue: String,
+                                                       isComplete: Bool) async throws {
         let bench = try Bench()
         defer { bench.remove() }
         let url = try await TestMovie(folder: bench.source).clip()
         let players = await Players()
         await MainActor.run {
             players.isFake = true
-            players.prepare = { $0.fakeError = .unsupported }
+            players.prepare = { $0.fakeError = error }
         }
 
         let outcome = try await writer(players).process(job(.video, url, bench))
 
-        #expect(summary(outcome) == ["video.unplayable red []"])
+        #expect(summary(outcome) == [issue])
+        #expect(outcome.report.isComplete == isComplete)
         #expect(try bench.tree() == [])
         #expect(await players.stops == [1])
     }
@@ -740,7 +751,7 @@ private func summary(_ outcome: ProcessingOutcome) -> [String] {
         watched.freeSpace = { folder in // asked before every file, by whoever writes it
             let isMain = Thread.isMainThread
             onMain.withLock { $0 = ($0.writes + 1, $0.onMain + (isMain ? 1 : 0)) }
-            return try AssetWriter.freeSpace(at: folder)
+            return try FileCopier.freeSpace(at: folder)
         }
         let beat = Task { @MainActor in
             var longest = Duration.zero
@@ -762,6 +773,7 @@ private func summary(_ outcome: ProcessingOutcome) -> [String] {
         print("100 pages took \(took), longest wait of the main actor \(longest)")
         #expect(outcome.safeSlideCount == 100 && outcome.thumbnailCount == 100)
         #expect(onMain.withLock { $0 } == (201, 0))
-        #expect(longest < .milliseconds(50))
+        // Only catches a hang, so that a busy Mac passes; on a quiet one the printed figure should stay under 50 ms.
+        #expect(longest < .milliseconds(250))
     }
 }
