@@ -234,6 +234,22 @@ func endedNeverConfirmsGuard(column: Column) {
     #expect(held.after(.input(.next)).playback?.item == .B)
 }
 
+/// The player was told to leave the last slide but has not reported its new position yet.
+@Test(arguments: [
+    ("previous", ShowEvent.input(.previous)), ("returnTo", .command(.returnTo(Item.A.id, slide: 3))),
+], [Column.E, .G])
+func nextBeforeThePositionReport(move: (name: String, event: ShowEvent), column: Column) {
+    for seconds in [3, nil] as [Double?] {
+        let moved = column.state.guardSeconds(seconds).after(move.event)
+        let step = moved.step(.input(.next))
+        #expect(step.state == moved)
+        #expect(step.effects == [.send(PlaybackID(2), .next), log(.input(.next), moved, moved)])
+        // Reported at the end again, Next ends the deck as before.
+        let end = moved.positionChanged(10, isAtEnd: true).after(.input(.next))
+        #expect(seconds == nil ? end.playback?.item == .B : end.playback?.endGuard != nil)
+    }
+}
+
 // MARK: - Video
 
 private let videoDeck: Item = {
