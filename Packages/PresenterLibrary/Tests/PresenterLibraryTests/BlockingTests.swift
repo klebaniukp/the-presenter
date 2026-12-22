@@ -5,7 +5,7 @@ import Testing
 
 private struct WorkFailed: Error {}
 
-/// Holds blocking work until the test lets it go; 5 s at most, so that a failing test ends.
+/// Holds blocking work until the test lets it go; a minute at most, so that a failing test ends.
 private final class Hold: Sendable {
     private let entered = OSAllocatedUnfairLock(initialState: false)
     private let gate = DispatchSemaphore(value: 0)
@@ -14,7 +14,7 @@ private final class Hold: Sendable {
 
     func wait() {
         entered.withLock { $0 = true }
-        _ = gate.wait(timeout: .now() + 5)
+        _ = gate.wait(timeout: .now() + 60)
     }
 
     /// The same for async work that does not answer to cancellation.
@@ -31,11 +31,18 @@ private final class Hold: Sendable {
 }
 
 private func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-    let end = ContinuousClock.now + .seconds(5)
+    let end = ContinuousClock.now + .seconds(60) // only a hang takes that long
     while !condition() {
-        try #require(ContinuousClock.now < end, "condition not met in 5 s", sourceLocation: sourceLocation)
+        try #require(ContinuousClock.now < end, "condition not met in 60 s", sourceLocation: sourceLocation)
         try await Task.sleep(for: .milliseconds(5))
     }
+}
+
+/// For tests that give up on work that has begun. On a loaded Mac the time can be up before that, and then the work never
+/// begins: `body` answers false, and is called again with more time.
+private func withEnoughTime(_ body: (TimeInterval) async throws -> Bool) async rethrows {
+    for seconds in [0.2, 2, 20] where try await body(seconds) { return }
+    Issue.record("the work never began in time")
 }
 
 @Test func runBlockingGivesTheResultOrTheError() async throws {
@@ -62,8 +69,8 @@ private func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation =
     }
     try await waitUntil { hold.isEntered }
     task.cancel()
-    // The work is still held here.
     await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(abandoned.count == 1) // the work still has its thread
     hold.release()
     try await waitUntil { abandoned.droppedCount == 1 }
     #expect(sawCancel.withLock { $0 })
@@ -83,42 +90,150 @@ private func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation =
 }
 
 @Test func runBlockingGivesUpOnStalledWork() async throws {
-    let abandoned = AbandonedWork()
-    let hold = Hold()
-    let sawCancel = OSAllocatedUnfairLock(initialState: false)
-    await #expect(throws: BlockingError.stalled) {
-        try await runBlocking(stall: 0.3, abandoned: abandoned) { probe -> Int in
-            hold.wait()
-            sawCancel.withLock { $0 = probe.isCancelled }
-            return 1
+    try await withEnoughTime { stall in
+        let abandoned = AbandonedWork()
+        let hold = Hold()
+        let sawCancel = OSAllocatedUnfairLock(initialState: false)
+        await #expect(throws: BlockingError.stalled) {
+            try await runBlocking(stall: stall, abandoned: abandoned) { probe -> Int in
+                hold.wait()
+                sawCancel.withLock { $0 = probe.isCancelled }
+                return 1
+            }
         }
+        guard hold.isEntered else { return false }
+        #expect(abandoned.count == 1)
+        #expect(abandoned.droppedCount == 0) // the work is still held
+        hold.release()
+        try await waitUntil { abandoned.droppedCount == 1 }
+        #expect(sawCancel.withLock { $0 })
+        #expect(abandoned.count == 0) // its thread is free again
+        return true
     }
-    #expect(abandoned.count == 1)
-    #expect(abandoned.droppedCount == 0) // the work is still held
-    hold.release()
-    try await waitUntil { abandoned.droppedCount == 1 }
-    #expect(sawCancel.withLock { $0 })
-    #expect(abandoned.count == 1)
 }
 
 /// The library reads the count as soon as it goes on, to see whether it may start more work. The hook holds the count
 /// back until the caller has read it; if the caller has to wait for the count, as it should, the hook gives up.
 @Test func whatIsAbandonedIsCountedBeforeTheCallerGoesOn() async throws {
     for isDeadline in [false, true] {
-        let hasRead = DispatchSemaphore(value: 0)
-        let abandoned = AbandonedWork(willAbandon: { _ = hasRead.wait(timeout: .now() + 0.15) })
+        await withEnoughTime { seconds in
+            let hasRead = DispatchSemaphore(value: 0)
+            let abandoned = AbandonedWork(willAbandon: { _ = hasRead.wait(timeout: .now() + 0.15) })
+            let hold = Hold()
+            await #expect(throws: isDeadline ? BlockingError.timedOut : .stalled) {
+                if isDeadline {
+                    try await withDeadline(seconds: seconds, abandoned: abandoned) { await hold.waitIgnoringCancellation() }
+                } else {
+                    try await runBlocking(stall: seconds, abandoned: abandoned) { _ in hold.wait() }
+                }
+            }
+            let count = abandoned.count
+            hasRead.signal()
+            hold.release()
+            guard hold.isEntered else { return false }
+            #expect(count == 1, "deadline: \(isDeadline)")
+            return true
+        }
+    }
+}
+
+/// The other order: the work returns at the very moment it is given up on. The hook lets it go, and gives it time to be
+/// counted as returned, before it is counted as held.
+@Test func whatReturnsWhileItIsGivenUpOnIsCountedAsHeldFirst() async throws {
+    enum End: CaseIterable { case stall, deadline, cancel }
+    for end in End.allCases {
         let hold = Hold()
-        await #expect(throws: isDeadline ? BlockingError.timedOut : .stalled) {
-            if isDeadline {
-                try await withDeadline(seconds: 0.01, abandoned: abandoned) { await hold.waitIgnoringCancellation() }
-            } else {
-                try await runBlocking(stall: 0.01, abandoned: abandoned) { _ in hold.wait() }
+        let early = OSAllocatedUnfairLock<(work: AbandonedWork?, returned: Int?)>(initialState: (nil, nil))
+        let abandoned = AbandonedWork(willAbandon: {
+            hold.release()
+            Thread.sleep(forTimeInterval: 0.1)
+            early.withLock { $0.returned = $0.work?.droppedCount }
+        })
+        early.withLock { $0.work = abandoned }
+        let task = Task {
+            switch end {
+            case .stall: try await runBlocking(stall: 0.05, abandoned: abandoned) { _ in hold.wait() }
+            case .deadline: try await withDeadline(seconds: 0.05, abandoned: abandoned) { await hold.waitIgnoringCancellation() }
+            case .cancel: try await runBlocking(stall: nil, abandoned: abandoned) { _ in hold.wait() }
             }
         }
-        #expect(abandoned.count == 1, "deadline: \(isDeadline)")
-        hasRead.signal()
-        hold.release()
+        if end == .cancel {
+            try await waitUntil { hold.isEntered }
+            task.cancel()
+        }
+        await #expect(throws: (any Error).self, "\(end)") { try await task.value }
+        #expect(early.withLock { $0.returned } == 0, "\(end)")
+        try await waitUntil { abandoned.droppedCount == 1 }
+        #expect(abandoned.count == 0, "\(end)")
+        early.withLock { $0.work = nil }
     }
+}
+
+@Test func theCountComesBackToZeroWhateverEndsFirst() async throws {
+    let abandoned = AbandonedWork()
+    let isBelowZero = OSAllocatedUnfairLock(initialState: false)
+    await withTaskGroup(of: Void.self) { group in
+        for number in 0..<300 {
+            group.addTask {
+                let pause = Double(number % 7) / 1_000 // some return before the stall time, some after it
+                let work = Task {
+                    if number.isMultiple(of: 2) {
+                        try await runBlocking(stall: 0.003, abandoned: abandoned) { _ in Thread.sleep(forTimeInterval: pause) }
+                    } else {
+                        try await withDeadline(seconds: 0.003, abandoned: abandoned) {
+                            try await runBlocking(stall: nil, abandoned: abandoned) { _ in Thread.sleep(forTimeInterval: pause) }
+                        }
+                    }
+                }
+                if number.isMultiple(of: 5) { work.cancel() }
+                _ = await work.result
+                if abandoned.count < 0 { isBelowZero.withLock { $0 = true } }
+            }
+        }
+    }
+    try await waitUntil { abandoned.count == 0 }
+    #expect(!isBelowZero.withLock { $0 })
+    #expect(abandoned.droppedCount > 0)
+}
+
+/// As when a video is opened: the deadline is around several steps, and the step that hangs sees only a cancel. It ends
+/// for its caller at once, but not for its thread.
+@Test func aThreadInsideWorkPastItsDeadlineIsStillHeld() async throws {
+    try await withEnoughTime { seconds in
+        let abandoned = AbandonedWork()
+        let hold = Hold()
+        await #expect(throws: BlockingError.timedOut) {
+            try await withDeadline(seconds: seconds, abandoned: abandoned) {
+                try await runBlocking(stall: nil, abandoned: abandoned) { _ in hold.wait() }
+            }
+        }
+        guard hold.isEntered else { return false }
+        try await waitUntil { abandoned.droppedCount == 1 } // the outer work has returned
+        #expect(abandoned.count == 1)
+        hold.release()
+        try await waitUntil { abandoned.count == 0 }
+        return true
+    }
+}
+
+@Test func aFullCountCallsOnceWhenOneReturns() async throws {
+    let abandoned = AbandonedWork()
+    let calls = OSAllocatedUnfairLock(initialState: 0)
+    let call: @Sendable () -> Void = { calls.withLock { $0 += 1 } }
+    #expect(!abandoned.isFull(limit: 1, whenOneReturns: call))
+    let holds = [Hold(), Hold()]
+    for hold in holds {
+        let task = Task { try await runBlocking(stall: nil, abandoned: abandoned) { _ in hold.wait() } }
+        try await waitUntil { hold.isEntered }
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+    }
+    #expect(!abandoned.isFull(limit: 3, whenOneReturns: call))
+    #expect(abandoned.isFull(limit: 2, whenOneReturns: call))
+    #expect(calls.withLock { $0 } == 0)
+    for hold in holds { hold.release() }
+    try await waitUntil { abandoned.droppedCount == 2 && calls.withLock { $0 } > 0 }
+    #expect(calls.withLock { $0 } == 1)
 }
 
 @Test func progressKeepsTheStallWatchdogAway() async throws {
