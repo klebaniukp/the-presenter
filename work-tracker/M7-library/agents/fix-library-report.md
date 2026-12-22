@@ -64,3 +64,44 @@ The spec text "After 3 abandoned threads in one run, new checks end with red `ch
 - A disk that is really full, a real stick that stops answering, a real AVFoundation or PDFKit call that hangs.
 - With the fixes of the two other coders: this branch was tested alone. `count` now goes down, which matters if one of them reads it.
 - `scripts/test.sh`, macOS 14 and 15, a release build.
+
+# Lock release
+
+Branch `fix/m7-review-assets`, with the three fix rounds merged. Not committed.
+
+## Cause
+Two separate causes, each measured by itself. The probe (temporary, removed) opened a library, subscribed, let go of the last reference, waited for the end of the stream and opened again, in 4 lanes with a folder each, with 12 busy `yes` processes. With "spawning", one more thread of the same process started `/usr/bin/true` over and over.
+
+| Code | Refused with `.inUse`, no spawning | Refused, with spawning |
+|---|---|---|
+| before | 82 of 4,000; 178 of 8,000 | 691 of 8,000 (1,821 spawns) |
+| lock released first in `deinit` | 0 of 8,000 | 497 of 8,000 (1,491 spawns) |
+| and unlocked explicitly (final) | 0 of 24,000 | 0 of 24,000 (5,064 spawns) |
+
+1. `Library.deinit` ended the streams in its body; the store, and the lock with it, went only afterwards. Whoever woke at the end of the stream could be faster.
+2. The lock belongs to the open file, not to one descriptor. A program that is being started has a copy for a moment, so closing ours did not end the lock. `O_CLOEXEC` was set already, on every descriptor of the store (`Descriptor.init`); it does not cover that moment.
+
+## Change
+- `Library.swift`: `deinit` calls `store.release()` before it ends the streams, the order `close` had already. Reasoned from the code: imports and checks hold the library, so none is going on in `deinit`.
+- `LibraryStore.swift`: `release()` calls `flock(LOCK_UN)` before it closes. That ends the lock for every copy. It covers `close` too.
+
+## Tests (deterministic, no hook in the sources)
+- `aLibraryNobodyHoldsLetsGoOfTheLock`, tightened: the reader runs inside the call that ends the stream, and tries the lock there. Needs macOS 15 (task executor), so it is skipped on 14.
+- `aCopyOfTheDescriptorDoesNotKeepTheLock` (new; after `close` and after letting go): a duplicate of the lock's descriptor stays open.
+- Old order put back: the first failed 20 of 20 runs. Unlock taken out: the second failed 20 of 20. Fixed code: 20 of 20 passed. Sources restored byte-identical.
+- A first version of the order test used an actor with its own executor and passed on the old order too. It was replaced.
+
+## Checks
+- `swift test --package-path Packages/PresenterLibrary`, 10 times in a row: 297 tests in 6 suites passed each time, 41.2 to 41.6 seconds.
+- `swift test --package-path Packages/PresenterPlayers`, 3 times: 119 tests in 8 suites passed each time, 20.8 to 21.1 seconds.
+- No failure and no warning in the 13 runs. They ran without the extra load. Forbidden patterns: none. No `yes` left.
+
+## Do the checks' fix and the count fit?
+Yes, by reading; no test runs the two together with real hung videos.
+- `PPTXCheck` never reads the count. It hands `abandoned` on, and stops at the first video that times out or stalls, so one deck leaves about one held piece of work (two for a moment, while the outer deadline gives up and the inner read is cancelled). The library reads the count between checks and pauses at 3.
+- Now that the count goes down, a deck whose video answers late no longer counts against the next ones. Stopping at the first is still right: it bounds what one deck can hold.
+- Two comments are out of date, not changed here: `PPTXCheck.swift`, "after `abandonedThreads` of them the library checks nothing until a restart" (now: until one returns), and `LibraryLimits.swift`, `abandonedThreads`, "after this many in one run" (now: while this many are held).
+
+## Not verified
+- macOS 14 and 15, a release build, `scripts/test.sh`, two real app processes.
+- If opening fails after the lock was taken (a damaged folder), the lock is only closed, not unlocked, so a program being started at that moment could still hold it briefly.

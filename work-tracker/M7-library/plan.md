@@ -1,4 +1,4 @@
-Status: planning (2026-12-22)
+Status: implemented and reviewed (2026-12-22). Waits for the engines: safe-mode export of PPTX and Keynote, Keynote warnings, the acceptance timing with a real deck.
 
 # M7 Library, ingest and preflight
 
