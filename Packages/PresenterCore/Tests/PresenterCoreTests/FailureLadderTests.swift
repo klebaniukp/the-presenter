@@ -84,7 +84,10 @@ func ladder(testCase: LadderCase) {
                                     position: Position(slide: rung.slide))
             let request = PlaybackRequest(id: id, item: rung.item, mode: rung.mode, slide: rung.slide,
                                           loops: rung.source != .item)
-            #expect(state.content == .transitioning(Transition(from: before.phase, to: playback)), "rung \(index)")
+            // By timeout A was never seen, and its safe-mode start is still the same unseen start.
+            let anchor = testCase.byTimeout && index == 0 ? nil : Item.A.id
+            #expect(state.content == .transitioning(Transition(from: before.phase, to: playback, anchorBefore: anchor)),
+                    "rung \(index)")
             #expect(state.phase == .transitioning, "rung \(index)")
             effects = [notice, .showCurtain(.asSeen)] + teardown
                 + [.start(request), .startTimer(.transition(id), seconds: 10)]

@@ -6,9 +6,12 @@ import Testing
 private let allowed: Set<String> = ["Foundation"]
 
 private func importedModules(in source: String) -> [String] {
-    let pattern = /(?:^|;)\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|package|internal|fileprivate|private)\s+)?import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?(\w+)/
+    // Comments become line breaks. Line comments and strings are matched too, so a "/*"
+    // inside one of them does not swallow the real imports that follow.
+    let code = source.replacing(/"(?:\\.|[^"\\\n])*"|\/\/.*|\/\*[\s\S]*?\*\//, with: "\n")
+    let pattern = /(?:^|;)\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|package|internal|fileprivate|private)\s+)?import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?`?(\w+)/
         .anchorsMatchLineEndings()
-    return source.matches(of: pattern).map { String($0.output.1) }
+    return code.matches(of: pattern).map { String($0.output.1) }
 }
 
 @Test(arguments: [
@@ -19,6 +22,12 @@ private func importedModules(in source: String) -> [String] {
     ("import class AppKit.NSWindow", "AppKit"),
     ("import Foundation; import IOKit", "IOKit"),
     ("#if os(macOS)\nimport AppKit\n#endif", "AppKit"),
+    ("import `AppKit`", "AppKit"),
+    ("/* ui */ import AppKit", "AppKit"),
+    ("import /* ui */ AppKit", "AppKit"),
+    ("@preconcurrency/**/import AppKit", "AppKit"),
+    ("// Sources/*\nimport AppKit\n/* end */", "AppKit"),
+    ("let glob = \"/*\"\nimport AppKit\n/* end */", "AppKit"),
 ])
 func scannerFindsImport(source: String, module: String) {
     #expect(importedModules(in: source).contains(module))
@@ -26,6 +35,7 @@ func scannerFindsImport(source: String, module: String) {
 
 @Test func scannerIgnoresComments() {
     #expect(importedModules(in: "// import AppKit\n/// import IOKit") == [])
+    #expect(importedModules(in: "/* import AppKit */\n/*\nimport IOKit\n*/") == [])
 }
 
 @Test func coreImportsOnlyAllowedModules() throws {
