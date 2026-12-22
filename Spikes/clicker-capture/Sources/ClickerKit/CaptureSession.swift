@@ -109,19 +109,22 @@ public final class CaptureSession: @unchecked Sendable {
         public var save: @Sendable (Profile) throws -> Void
         /// Reads the key mapping again at the end of `listen`.
         public var mappingSet: @Sendable () -> Bool?
-        /// Blocks the capture queue for good, for `--exit stuck`.
-        public var block: @Sendable () -> Void
+        /// Blocks that thread for good, for `--exit stuck`.
+        public var block: @Sendable (Watched) -> Void
         /// Aborts, for `--exit crash`.
         public var crash: @Sendable () -> Void
         /// The run is over, with this exit code. Every device is closed.
         public var done: @Sendable (Int32) -> Void
+        /// Nil: no event tap can be made, so there is no witness either.
+        public var tap: (any EventTapping)?
 
         public init(
             registry: any DeviceRegistry, opener: any DeviceOpener, clock: any SpikeClock, sources: any ExitSources,
             sink: any RecordSink, pid: Int32, timebase: (numer: UInt32, denom: UInt32),
             say: @escaping @Sendable (String) -> Void, save: @escaping @Sendable (Profile) throws -> Void,
-            mappingSet: @escaping @Sendable () -> Bool?, block: @escaping @Sendable () -> Void,
-            crash: @escaping @Sendable () -> Void, done: @escaping @Sendable (Int32) -> Void
+            mappingSet: @escaping @Sendable () -> Bool?, block: @escaping @Sendable (Watched) -> Void,
+            crash: @escaping @Sendable () -> Void, done: @escaping @Sendable (Int32) -> Void,
+            tap: (any EventTapping)? = nil
         ) {
             self.registry = registry
             self.opener = opener
@@ -136,6 +139,7 @@ public final class CaptureSession: @unchecked Sendable {
             self.block = block
             self.crash = crash
             self.done = done
+            self.tap = tap
         }
     }
 
@@ -152,8 +156,13 @@ public final class CaptureSession: @unchecked Sendable {
     static let proofSettles = 0.3
     /// When `stuck` and `crash` strike, after the device was opened.
     static let strikesAfter = 1.0
+    static let notSeizedThen = "the clicker was not seized when the exit fired"
     static let pauseSeconds = 60.0
     static let doubleFireMs = 250.0
+    /// A clicker that came back and cannot be opened shared: when it is tried again, and how often. As in
+    /// `reacquire`.
+    static let reopenAfter = 0.2
+    static let reopenTries = 5
 
     private let clearance: Clearance
     private let world: Surroundings
@@ -181,11 +190,24 @@ public final class CaptureSession: @unchecked Sendable {
     private var counts = Counts()
     private var holding = Reacquire.held
     private var lostOnce = false
+    /// The interfaces to seize that the last reading of the registry had, while the clicker is not held.
+    private var listed: Set<UInt64> = []
+    /// When the first of them came back. Nil while the clicker, or a part of it, is away.
     private var arrivedAt: Double?
     private var cameBackUnseized = false
     private var slowestReturnMs: Double?
     private var lastRefusal: Refusal?
+    /// Why the clicker, back again, is not open.
+    private var notOpened: String?
+    private var failedReopens = 0
+    private var failedReopensInARow = 0
+    /// The run ends because the clicker came back and could not be opened. That is a result.
+    private var gaveUp = false
     private var shownSeconds: Int?
+
+    private var tapIsOn = false
+    /// Stays after the tap is removed, with its counts.
+    private var watcher: TapWatcher?
 
     /// Arms every exit. Nothing is open yet; `start`, on the capture queue, opens the first device. That
     /// queue must not run anything before this has returned.
@@ -197,7 +219,7 @@ public final class CaptureSession: @unchecked Sendable {
         transport = clearance.profile?.transport
         let condition = clearance.condition(transport: transport)
         exits = ExitGuard.armed(
-            clock: world.clock, sources: world.sources,
+            clock: world.clock, sources: world.sources, hasTap: clearance.hasTap && world.tap != nil,
             logStuck: {
                 if startIsLogged.isSet {
                     try? world.sink.append(
@@ -224,12 +246,12 @@ public final class CaptureSession: @unchecked Sendable {
         if phase == .typing { return typing(event, group) }
         guard isKeyPage(event.usage), let (chord, edge) = decoder.decode(event) else { return }
         let press = Press(interface: event.interface, chord: chord)
-        if proofInterfaces.contains(event.interface) { return keyboardKey(chord, edge) }
+        if proofInterfaces.contains(event.interface) { return keyboardKey(chord, edge, event) }
         switch phase {
         case .pressing(let down): confirming(press, edge, down: down)
         case .learning: lesson(press, edge)
-        case .running where edge == .down: count(press, event, receivedAt: receivedAt)
-        case .idle, .typing, .running: break
+        case .running: count(press, edge, event, receivedAt: receivedAt)
+        case .idle, .typing: break
         }
     }
 
@@ -251,7 +273,13 @@ public final class CaptureSession: @unchecked Sendable {
         case .learning:
             if !gone.isEmpty { end(.failed("the clicker was disconnected")) }
         case .running:
-            if clearance.isExclusive { seizeChanged(gone: gone, all: all) } else { sharedChanged(gone: gone, all: all) }
+            if clearance.isExclusive {
+                seizeChanged(gone: gone, all: all)
+            } else if clearance.takesKeys {
+                if !gone.isEmpty { end(.failed("the clicker is gone, and nothing is swallowed without it")) }
+            } else {
+                sharedChanged(gone: gone, all: all)
+            }
         }
     }
 
@@ -341,7 +369,7 @@ public final class CaptureSession: @unchecked Sendable {
         let all = world.registry.interfaces()
         let members = groups(all)[answer] ?? []
         // `learn` and a seize need a keyboard that is really there. The others only open shared.
-        if clearance.isExclusive || clearance.kind == .learn, !isPhysicalKeyboard(members) {
+        if clearance.takesKeys || clearance.kind == .learn, !isPhysicalKeyboard(members) {
             return refuse(members.isEmpty ? .noKeyboardProof : .virtualKeyboard)
         }
         proof = answer
@@ -381,7 +409,7 @@ public final class CaptureSession: @unchecked Sendable {
                 world.say(why)
                 continue
             }
-            return failure == .exclusiveAccess && clearance.isExclusive
+            return failure == .exclusiveAccess && clearance.takesKeys
                 ? refuse(.heldByOther, why) : end(.failed(why))
         }
     }
@@ -407,6 +435,7 @@ public final class CaptureSession: @unchecked Sendable {
         case .learn: beginLesson(group)
         case .exits, .listen: beginShared()
         case .seize: beginSeize(press)
+        case .tap(let swallow, _): beginTap(press, swallow: swallow)
         }
     }
 
@@ -521,10 +550,120 @@ public final class CaptureSession: @unchecked Sendable {
             world.say("The clicker is gone. Waiting for it.")
             for interface in captured { close(interface) }
         }
-        guard captured.isEmpty, let (group, targets) = try? sharedTargets(all) else { return }
-        if openAll(targets.map { .shared($0.registryID) }, in: group).allSatisfy({ $0 == nil }) {
-            world.say("The clicker is back.")
+        guard captured.isEmpty else { return }
+        do throws(Refusal) {
+            let (group, targets) = try sharedTargets(all)
+            let failed = openAll(targets.map { .shared($0.registryID) }, in: group).compactMap(\.self)
+            guard !isEnding else { return }
+            if failed.isEmpty {
+                (notOpened, failedReopensInARow) = (nil, 0)
+                return world.say("The clicker is back.")
+            }
+            reopenFailed(failed.map(\.text).joined(separator: ", "))
+        } catch {
+            // Not there, or not yet complete.
+            guard error != .interfaceMissing else { return notOpened = nil }
+            if notOpened != error.rawValue { world.say("The clicker is back but not opened: \(error.rawValue)") }
+            notOpened = error.rawValue
         }
+    }
+
+    private func reopenFailed(_ codes: String) {
+        notOpened = codes
+        failedReopens += 1
+        failedReopensInARow += 1
+        world.say("The clicker is back but cannot be opened: \(codes)")
+        guard failedReopensInARow < Self.reopenTries else {
+            gaveUp = true
+            return end(.failed("not opened again: \(codes)"))
+        }
+        world.sources.onCapture(after: Self.reopenAfter) { [weak self] in
+            guard let self, !isEnding else { return }
+            devicesChanged()
+        }
+    }
+
+    // MARK: Event tap
+
+    private func beginTap(_ press: Press, swallow: Bool) {
+        guard let profile = clearance.profile else { return refuse(.notConfirmed) }
+        let all = world.registry.interfaces()
+        do throws(Refusal) {
+            let request: TapRequest =
+                swallow
+                ? .swallowing(
+                    try SwallowPermit.granted(
+                        profile: profile, all: all, proof: proof, confirmed: .pressed(by: press.interface)))
+                : .listening
+            let (group, targets) = try sharedTargets(all)
+            guard logStart() else { return }
+            exits.beginRun(clearance.limit)
+            let failures = openAll(targets.map { .shared($0.registryID) }, in: group)
+            guard !isEnding else { return }
+            if let failure = failures.compactMap(\.self).first {
+                return end(
+                    failure == .notPermitted
+                        ? .notPermitted : .failed("the clicker cannot be opened: \(failure.text)"))
+            }
+            if swallow, clearance.exit == .stuck {
+                world.say(
+                    "In a moment no keyboard will work for up to about 3 seconds. Do not type. The mouse works. "
+                        + "The run ends by itself.")
+            }
+            let isOn = startTap(request)
+            guard !isEnding else { return }
+            guard isOn else { return end(.failed("the event tap could not be created")) }
+            hasBegun()
+            world.say(
+                swallow
+                    ? "The tap keeps the clicker's learned keys from other apps. In doubt a key goes through."
+                    : "The tap only listens: every key reaches the other apps.")
+            let missing = keysWithoutCode
+            if !missing.isEmpty {
+                world.say("No tap can match these keys: \(missing.map(text).joined(separator: " "))")
+            }
+        } catch {
+            refuse(error)
+        }
+    }
+
+    /// Row 4 needs to know whether presses reach other apps. Only listens; the run goes on without it.
+    private func startWitness() {
+        guard world.tap != nil else { return }
+        guard keysWithoutCode.isEmpty else { return world.say("No witness: a learned key has no key code.") }
+        let isOn = startTap(.listening)
+        if !isOn, !isEnding { world.say("No witness: the event tap could not be created.") }
+    }
+
+    /// The one place that has a tap created. One that is there only after the run has ended is removed.
+    private func startTap(_ request: TapRequest) -> Bool {
+        guard !isEnding, let tap = world.tap, let profile = clearance.profile else { return false }
+        let watcher = TapWatcher(request, learned: profile.mapping.keys)
+        let isOn = tap.create(request, watcher) { [self] why in
+            world.sources.onCapture(after: 0) { [self] in tapDisabled(why) }
+        }
+        guard isOn, !isEnding else {
+            watcher.stop()
+            tap.remove()
+            return false
+        }
+        self.watcher = watcher
+        tapIsOn = true
+        return true
+    }
+
+    /// The system has disabled the tap. It stays so: the run ends.
+    private func tapDisabled(_ why: String) {
+        guard !isEnding, tapIsOn else { return }
+        let reason = "the system disabled the event tap: \(why)"
+        if case .tap(let swallow, nil) = clearance.kind { write("10", tool: swallow ? false : nil, note: reason) }
+        end(.failed(reason))
+    }
+
+    /// Learned keys that no event can be matched with, such as media keys.
+    private var keysWithoutCode: [Usage] {
+        Set((clearance.profile?.mapping ?? [:]).keys.map(\.usage)).filter { keyCode(of: $0) == nil }
+            .sorted { ($0.page, $0.id) < ($1.page, $1.id) }
     }
 
     // MARK: Seize
@@ -572,6 +711,7 @@ public final class CaptureSession: @unchecked Sendable {
     private func seizeChanged(gone: Set<UInt64>, all: [Interface]) {
         if !gone.isEmpty, holding == .held {
             holding = reacquire(holding, .removed).state
+            listed = captured
             for interface in captured { close(interface) }
             (lostOnce, arrivedAt, lastRefusal) = (true, nil, nil)
             world.say("The clicker is gone. Waiting for it.")
@@ -582,24 +722,26 @@ public final class CaptureSession: @unchecked Sendable {
     /// The guard is asked inside `reacquire`, with the reading `all`, before anything is opened.
     private func seizeAgain(_ all: [Interface]) {
         guard !isEnding, case .lost = holding, let profile = clearance.profile, let pressedShape else { return }
-        guard let group = matching(profile, groups(all)).keys.first else { return }
-        let arrival = arrivedAt ?? world.clock.steady
-        arrivedAt = arrival
+        let present = matching(profile, groups(all))
+        noteArrival(profile, present)
+        guard let group = present.keys.first else { return }
         let step = reacquire(holding, .arrived(profile: profile, all: all, proof: proof, confirmed: pressedShape))
         holding = step.state
         if let refusal = step.refusal {
             // Its other interfaces may still be on their way.
-            cameBackUnseized = refusal != .interfaceMissing
+            cameBackUnseized = arrivedAt != nil && refusal != .interfaceMissing
             if refusal != lastRefusal { world.say("Not seized again yet: \(refusal.rawValue)") }
             lastRefusal = refusal
             return
         }
-        cameBackUnseized = true
+        (cameBackUnseized, lastRefusal) = (true, nil)
+        let arrival = arrivedAt ?? world.clock.steady
         let permits = SeizePermit.granted(by: step)
         guard !permits.isEmpty else { return }
         let failures = openAll(permits.map(OpenRequest.exclusive), in: group)
         guard !isEnding else { return }
         let failed = failures.compactMap(\.self)
+        notOpened = failed.isEmpty ? nil : failed.map(\.text).joined(separator: ", ")
         let next = reacquire(holding, failed.isEmpty ? .opened : .openFailed)
         holding = next.state
         if holding == .held {
@@ -614,8 +756,26 @@ public final class CaptureSession: @unchecked Sendable {
                 devicesChanged()
             }
         } else {
+            gaveUp = true
             end(.failed("not seized again: \(failed.map(\.text).joined(separator: ", "))"))
         }
+    }
+
+    /// Only the time from the arrival counts, never the time away: each interface that leaves again resets it.
+    /// One that stayed in the registry all the while has not arrived.
+    private func noteArrival(_ profile: Profile, _ present: [GroupKey: [Interface]]) {
+        let senders = present.values.joined().filter { profile.senders.contains(InterfaceShape(of: $0)) }
+        let now = Set(senders.map(\.registryID))
+        if !listed.isSubset(of: now) { (arrivedAt, cameBackUnseized, notOpened) = (nil, false, nil) }
+        if arrivedAt == nil, !now.isSubset(of: listed) { arrivedAt = world.clock.steady }
+        listed = now
+    }
+
+    /// Whether every interface is ours exclusively right now, by the registry too: a removal may not have been
+    /// reported yet.
+    private var isSeizedNow: Bool {
+        holding == .held && !captured.isEmpty
+            && captured.allSatisfy { isOurs(world.registry.clients(of: $0), ownPID: world.pid, exclusive: true) }
     }
 
     // MARK: The run
@@ -647,27 +807,37 @@ public final class CaptureSession: @unchecked Sendable {
     @discardableResult private func hasBegun() -> Bool {
         phase = .running
         counts.lastPress = world.clock.steady
-        let seen = captured.allSatisfy {
+        let clientsSeen = captured.allSatisfy {
             isOurs(world.registry.clients(of: $0), ownPID: world.pid, exclusive: clearance.isExclusive)
         }
+        // The witness is no part of this: it starts below.
+        let seen = clientsSeen && (!tapIsOn || world.tap?.isListed() == true)
         world.say("Open \(clearance.isExclusive ? "exclusively" : "shared") for \(clearance.limit.seconds) s.")
         if notCaptured > 0 { world.say("Not captured: \(notCaptured) other interfaces of the clicker.") }
+        if !tapIsOn, clearance.hasTap { startWitness() }
         guard let exit = clearance.exit else { return seen }
         if seen { write("0", numbers: [Record.seenAtStartKey: 1]) }
         guard exit == .stuck || exit == .crash else { return seen }
         world.sources.onCapture(after: Self.strikesAfter) { [weak self] in
             guard let self, !isEnding else { return }
-            if exit == .stuck { return world.block() }
+            // Blocked, the run could no longer tell that nothing was seized.
+            if clearance.isExclusive, !isSeizedNow { return end(.failed(Self.notSeizedThen)) }
+            // A tap's own thread is the one that can hold the keys of every keyboard.
+            if exit == .stuck { return world.block(clearance.takesKeys && !clearance.isExclusive ? .tap : .capture) }
             write("0", fired: .crash)
             world.crash()
         }
         return seen
     }
 
-    private func count(_ press: Press, _ event: KeyEvent, receivedAt: UInt64) {
+    private func count(_ press: Press, _ edge: Edge, _ event: KeyEvent, receivedAt: UInt64) {
         guard let action = clearance.profile?.mapping[press.chord] else {
-            return world.say("\(text(press.chord)) was not learned")
+            watcher?.clickerUnlearned(press.chord, edge, at: seconds(event))
+            if edge == .down { world.say("\(text(press.chord)) was not learned") }
+            return
         }
+        watcher?.clicker(press.chord, edge, at: seconds(event))
+        guard edge == .down else { return }
         let (numer, denom) = world.timebase
         let ms = { (from: UInt64, to: UInt64) in milliseconds(from: from, to: to, numer: numer, denom: denom) }
         counts.latencies.append(ms(event.ticks, receivedAt))
@@ -687,7 +857,8 @@ public final class CaptureSession: @unchecked Sendable {
     }
 
     /// The proven keyboard: a count, never the key.
-    private func keyboardKey(_ chord: Chord, _ edge: Edge) {
+    private func keyboardKey(_ chord: Chord, _ edge: Edge, _ event: KeyEvent) {
+        if phase == .running { watcher?.keyboard(chord, edge, at: seconds(event)) }
         guard edge == .down else { return }
         if case .pressing = phase {
             world.say("That came from your keyboard. A clicker that shares its receiver cannot be used.")
@@ -696,6 +867,11 @@ public final class CaptureSession: @unchecked Sendable {
         counts.keyboardDowns += 1
         let isLearned = clearance.profile?.mapping.keys.contains { $0.usage == chord.usage } ?? false
         if isLearned { counts.keyboardLearned += 1 }
+    }
+
+    /// When it happened, on the clock of the tap's events.
+    private func seconds(_ event: KeyEvent) -> Double {
+        milliseconds(from: 0, to: event.ticks, numer: world.timebase.numer, denom: world.timebase.denom) / 1000
     }
 
     // MARK: The end
@@ -721,10 +897,19 @@ public final class CaptureSession: @unchecked Sendable {
         released = true
         if startIsLogged.isSet {
             if case .exit(let exit) = cause {
-                write("0", fired: exit)
+                if clearance.isExclusive, !isSeizedNow {
+                    write("0", numbers: [Record.endedOtherwiseKey: 1], note: Self.notSeizedThen)
+                } else {
+                    write("0", fired: exit)
+                }
             } else {
                 write("0", numbers: [Record.endedOtherwiseKey: 1], note: cause.name)
             }
+        }
+        // First the tap, so that every key passes again whatever closing does.
+        if tapIsOn {
+            watcher?.stop()
+            world.tap?.remove()
         }
         for interface in opened { world.opener.close(interface) }
         opened = []
@@ -738,6 +923,8 @@ public final class CaptureSession: @unchecked Sendable {
         if case .exit = cause {
             if !wasRunning { world.say("The run itself had not begun.") }
             if clearance.exit == nil { wasRunning ? writeResults() : writeUnseenMapping() }
+        } else if gaveUp, clearance.exit == nil {
+            writeResults()
         }
         let code: Int32 =
             switch cause {
@@ -764,21 +951,15 @@ public final class CaptureSession: @unchecked Sendable {
         case .listen(mapped: false):
             // Nil: the clicker is asleep or gone, and no mapping was set when the run began.
             if world.mappingSet() == true { return write("7", note: "a key mapping was set during the run") }
-            writeLatency(presses)
+            writeControl(presses)
             if !counts.hasPaused, world.clock.steady - counts.lastPress >= Self.pauseSeconds { counts.hasPaused = true }
             guard counts.hasPaused || counts.deviceLeft else { return }
-            write(
-                "8", tool: true,
-                numbers: [
-                    Record.pressesKey: Double(counts.pressesAfterPause),
-                    Record.deviceLeftKey: counts.deviceLeft ? 1 : 0,
-                ])
-            sayNotes(["8"], pressed: true)
+            writeWaking()
         case .seize:
             let uncaptured = notCaptured > 0 ? [Record.notCapturedKey: Double(notCaptured)] : [:]
             write(
                 "4", tool: counts.presses >= 10 ? true : nil,
-                numbers: presses.merging(uncaptured) { first, _ in first }
+                numbers: presses.merging(uncaptured) { first, _ in first }.merging(witnessed) { first, _ in first }
                     .merging([Record.keyboardLearnedKey: Double(counts.keyboardLearned)]) { first, _ in first },
                 note: counts.presses >= 10 ? "" : "under 10 presses")
             write(
@@ -791,14 +972,96 @@ public final class CaptureSession: @unchecked Sendable {
             sayNotes(["6"], pressed: true)
             guard lostOnce else { return }
             if cameBackUnseized {
-                write("9", tool: false, note: "came back but was not seized: \(lastRefusal?.rawValue ?? "open failed")")
+                let why = lastRefusal?.rawValue ?? notOpened ?? "open failed"
+                write("9", tool: false, note: "came back but was not seized: \(why)")
             } else if let slowestReturnMs, holding == .held {
                 write("9", tool: true, numbers: [Record.reacquireMsKey: slowestReturnMs])
                 sayNotes(["9"])
             } else {
-                write("9", note: "the clicker never came back")
+                write("9", note: "the clicker was not back at the end")
             }
+        case .tap(let swallow, _):
+            writeLatency(presses)
+            writeTap(swallow: swallow)
+            if swallow { sayNotes(["10"]) }
         }
+    }
+
+    /// Row 8. If the tool could not listen, a press that it did not count says nothing about the clicker.
+    private func writeWaking() {
+        let why: String? =
+            if let notOpened {
+                "the clicker came back but was not opened: \(notOpened)"
+            } else if failedReopens > 0 {
+                "presses may be missing: \(failedReopens) failed opens after it came back"
+            } else if captured.isEmpty, counts.pressesAfterPause == 0 {
+                "the clicker was not back at the end"
+            } else {
+                nil
+            }
+        write(
+            "8", tool: why == nil ? true : nil,
+            numbers: [
+                Record.pressesKey: Double(counts.pressesAfterPause), Record.deviceLeftKey: counts.deviceLeft ? 1 : 0,
+            ], note: why ?? "")
+        if why == nil { sayNotes(["8"], pressed: true) }
+    }
+
+    /// Row 10. An event names no device, so only totals are compared.
+    private func writeTap(swallow: Bool) {
+        guard let watcher else { return }
+        let seen = watcher.counts
+        var numbers = [
+            Record.clickerDownsKey: Double(seen.clickerDowns), Record.swallowedKey: Double(seen.swallowed),
+            Record.letThroughKey: Double(seen.letThrough), Record.repeatsKey: Double(seen.repeats),
+            Record.heldLeaksKey: Double(seen.heldLeaks), Record.longestHoldMsKey: seen.longestHold * 1000,
+            Record.keyboardLearnedKey: Double(counts.keyboardLearned),
+        ]
+        if let gap = latency(watcher.gaps.map(abs)) {
+            numbers[Record.medianGapMsKey] = gap.median
+            numbers[Record.maxGapMsKey] = gap.maximum
+        }
+        let missing = keysWithoutCode
+        let result: (tool: Bool?, note: String) =
+            if missing.contains(where: { $0.page == Usage.consumerPage }) {
+                (false, "a tap cannot swallow media keys")
+            } else if !missing.isEmpty {
+                (nil, "no key code is known for \(missing.map(text).joined(separator: " "))")
+            } else if !swallow {
+                (nil, "listen-only: nothing is swallowed")
+            } else if seen.clickerDowns == 0 {
+                (nil, "no press of the clicker")
+            } else if seen.heldLeaks > 0 {
+                (false, "\(seen.heldLeaks) times a held key reached other apps")
+            } else if seen.swallowed != seen.clickerDowns || seen.letThrough < counts.keyboardLearned {
+                (false, "the totals differ")
+            } else if seen.letThrough > counts.keyboardLearned, seen.nearClicker > 0 {
+                (false, "\(seen.nearClicker) times a learned key got through during a press of the clicker")
+            } else if seen.letThrough > counts.keyboardLearned {
+                (nil, "a learned key came from elsewhere, such as Fn+Down on the laptop")
+            } else if counts.keyboardLearned == 0 {
+                (nil, "no learned key was typed on the laptop")
+            } else {
+                (true, "")
+            }
+        write("10", tool: result.tool, numbers: numbers, note: result.note)
+    }
+
+    /// What the witness saw. Empty: there was none.
+    private var witnessed: [String: Double] {
+        guard let seen = watcher?.counts else { return [:] }
+        return [
+            Record.witnessKey: Double(seen.learnedDowns), Record.witnessAllKey: Double(seen.allDowns),
+            Record.keyboardLearnedKey: Double(counts.keyboardLearned),
+        ]
+    }
+
+    /// Row 7 of `listen`, which is also the control run of the witness. It has to have seen the clicker: some
+    /// event belonged to one of its reports. If the keyboard sent a learned key, the count is of both.
+    private func writeControl(_ presses: [String: Double]) {
+        var witnessed = witnessed
+        if counts.keyboardLearned > 0 || watcher?.gaps.isEmpty != false { witnessed[Record.witnessKey] = nil }
+        writeLatency(presses.merging(witnessed) { first, _ in first })
     }
 
     /// `listen --mapped` where the clicker sent keys, but never the learned one: the mapping hides it.
