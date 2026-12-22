@@ -3,7 +3,7 @@ import Testing
 
 // Seeded random walks over the reducer. A failure names the policy, guard, seed and step: the same four replay it.
 
-private let seeds: Range<UInt64> = 0..<150
+private let seeds: Range<UInt64> = 0..<300
 private let stepsPerWalk = 80
 
 private struct SplitMix64: RandomNumberGenerator {
@@ -38,13 +38,16 @@ private let video = Item(title: "V", kind: .video, source: SourceFile(originalPa
 private let decks: [Item] = [.A, .B, .C, video]
 private let pool: [Item] = [.L, .S] + decks
 
-/// The item as it is, or without safe-mode assets, with other ones, at another path or with its own policy.
+/// The item as it is, or without safe-mode assets, with other ones, at another path, with its own policy, with
+/// speaker notes or of another kind.
 private func variant(_ item: Item, _ random: inout SplitMix64) -> Item {
     var copy = item
     if random.chance(25) { copy.safeMode = nil }
     if random.chance(10) { copy.safeMode?.slideCount = random.pick([0, 3]) }
     if random.chance(10) { copy.libraryPath += "-2" }
     if random.chance(10) { copy.endPolicy = random.pick(EndOfDeckPolicy.allCases) }
+    if random.chance(10) { copy.pdfNotes = copy.pdfNotes == nil ? .right : nil }
+    if random.chance(5) { copy.kind = random.pick([.pdf, .images]) }
     return copy
 }
 
@@ -105,6 +108,10 @@ private func randomEvent(_ state: ShowState, _ stage: Stage, _ config: WalkConfi
 
 // MARK: - What a handler would hold, going by the effects alone
 
+private func slot(_ item: Item) -> PreloadSlot {
+    PreloadSlot(itemID: item.id, libraryPath: item.libraryPath, inputs: item.playerInputs(for: .primary))
+}
+
 private struct Violation: Error { let message: String }
 
 private func require(_ condition: Bool, _ message: @autoclosure () -> String) throws {
@@ -133,6 +140,16 @@ private struct Stage {
         case .player, .timerFired, .preloadFailed: break
         }
         for effect in step.effects { try perform(effect, new) }
+        if case .showEdited = event {
+            let wasStarting = if case .transitioning = old.content { true } else { false }
+            let quiet = step.effects.allSatisfy {
+                switch $0 {
+                case .preload, .cancelPreload, .persist, .log: true
+                default: false
+                }
+            }
+            try require(wasStarting || quiet, "an edit reached the stage: \(step.effects)")
+        }
 
         try require(startsInARow <= 6, "\(startsInARow) starts without an outside event")
         try require(players == [new.playback?.id].compactMap { $0 }, "live players \(players), \(new.content)")
@@ -149,7 +166,7 @@ private struct Stage {
                 try require(playback.source == .item, "a guard on the \(playback.source)")
             }
             try require(curtain == playback.hasEnded, "curtain \(curtain), ended \(playback.hasEnded)")
-            let wanted = new.preloadCandidate.map { PreloadSlot(itemID: $0.id, libraryPath: $0.libraryPath) }
+            let wanted = new.preloadCandidate.map(slot)
             try require(new.preload == wanted, "the slot is not the candidate")
         }
         let queued = new.show.queue.map(\.id)
@@ -198,7 +215,7 @@ private struct Stage {
             lastStarted = request.id.rawValue
             players.append(request.id)
             if let held = preload, held.itemID == request.item.id {
-                try require(held.libraryPath == request.item.libraryPath, "start would use an outdated preload")
+                try require(held == slot(request.item), "start would use an outdated preload")
                 preload = nil
             }
             startsInARow += 1
@@ -209,7 +226,7 @@ private struct Stage {
             players.removeAll { $0 == id }
         case .preload(let item):
             try require(preload == nil, "a second preload")
-            preload = PreloadSlot(itemID: item.id, libraryPath: item.libraryPath)
+            preload = slot(item)
         case .cancelPreload(let id):
             try require(preload?.itemID == id, "cancel of a preload that is not held")
             preload = nil
