@@ -89,10 +89,11 @@ private let unknownTransport = "unknown"
 ///
 /// `mappingSet`: whether a key mapping is set for the clicker, nil if that could not be read; only
 /// `listen` asks. `permission` is asked last, and only checks: it never requests. So does `accessibility`,
-/// after it and only for a swallowing tap: creating one without it would prompt.
+/// after it and only for a swallowing tap: creating one without it would prompt. It names the check that said
+/// no; nil: allowed.
 public func preflight(
     _ command: Command, asRoot: Bool, profile: Profile?, records: [Record], mappingSet: () -> Bool?,
-    permission: () -> Bool, accessibility: () -> Bool = { false }
+    permission: () -> Bool, accessibility: () -> String? = { "not checked" }
 ) throws(Stop) -> Clearance {
     if asRoot, !command.allowedAsRoot { throw Stop(code: 2, message: "refused: only seize may run under sudo") }
     let kind: Clearance.Kind
@@ -135,11 +136,11 @@ public func preflight(
     guard permission() else {
         throw Stop(code: 3, message: "Input Monitoring is not allowed for this Terminal: clicker-spike access --ask")
     }
-    if case .tap(swallow: true, _) = kind, !accessibility() {
+    if case .tap(swallow: true, _) = kind, let check = accessibility() {
         throw Stop(
             code: 3,
-            message: "Accessibility is not allowed for this Terminal: System Settings, Privacy & Security, "
-                + "Accessibility; then restart Terminal")
+            message: "Accessibility is not allowed for this Terminal (\(check) says no): System Settings, "
+                + "Privacy & Security, Accessibility; then restart Terminal")
     }
     return Clearance(
         kind: kind, alias: alias, profile: kind == .learn ? nil : profile, limit: limit, env: options.env,

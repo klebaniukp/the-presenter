@@ -1,6 +1,6 @@
 # Spec: spike S1, clicker capture
 
-Status: U1 and U2 built (2026-12-22). **Next: the U2 fix round (C21 to C23), then U3 (C24), then the review of guard, exits and tap. The live stage starts only after all three, with the exit harness passing.** No device opened, seized or tapped, no permission requested.
+Status: U1, U2 and U3 built (2026-12-22). **Next: the U3 fix round (C28 to C31, plus what the review of guard, exits and tap finds). The live stage starts only after that, with the exit harness passing.** No device opened, seized or tapped, no permission requested.
 
 Labels: **header** = read in the installed macOS 27 SDK; **source** = read in Apple's published IOHIDFamily / IOKitUser / xnu code, `main` on 2026-12-22 (the admin rule is also in tags 2238.100.59 and 2238.120.5; which version macOS 26.7 runs is not known); **probe** = small program or read-only command run on macOS 26.7; **Apple** = Apple page fetched 2026-12-22; **reasoned** = inferred; **live** = only the live stage can tell.
 
@@ -91,6 +91,48 @@ Answers to "Needs an answer before the live stage" in `agents/U2-report.md`; the
 - The seize waits until the pressed key is up: **confirmed**. A key seized while down would stay down for every other app.
 - `access` stays forbidden to coders: **confirmed**. The stricter text was right.
 
+## Changes after U3 (2026-12-22)
+
+Answers to "Needs a decision before the live stage" in `agents/U3-report.md`; the point's number is in brackets. C26 and C27 are at the end of this file.
+
+| Tag | Change | Sections | Code and tests (U3 fix round) |
+|---|---|---|---|
+| C28 (1) | `tap --swallow --exit stuck` blocks the **tap's own thread**, not the capture thread. The owner is warned first | Safety 7, Exit harness, U3 tests, Run sheet 11 | `CaptureSession.swift` (`block` takes the thread to block; the warning), `SpikeRun/Run.swift` (does it), `exit-harness` (`Cases.swift`, `Child.swift`), `SessionTests` |
+| C29 (2) | A held Next that leaks makes row 10 `doesn't`. A run in which Next was never held is at most `works with caveat` | Rows, Decision rule, U3 tests, Run sheet 11 | `TapMatcher.swift` (two counts), `CaptureSession.swift` (`writeTap`), `Record.swift`, `Verdict.swift`, `TapMatcherTests`, `SessionTests`, `VerdictTests` |
+| C30 (3) | The 20 ms count from the **event's timestamp**, not from when the callback starts. As built, waits can add up | Safety 9, U3 tests | `TapMatcher.swift` (`decide`, one line), `TapMatcherTests` |
+| C31 (4) | A swallowing tap needs a yes from **two** silent checks. **Correction:** C24 named only one, and no document says that it is the right one | API facts, Units (C24 table), U3 tests, Acceptance, Not verified | `Commands.swift` (`hasAccessibility`), `Preflight.swift` (message only) |
+| C32 | Two edits outside C24's table and the control-run choice (below) | Run sheet 5 | None |
+
+**C28.** A callback that never returns is the one fault that holds the keys of **every** keyboard, so this is what the live run has to show. A stuck capture thread is already covered by `shared/stuck`, `seized-…/stuck` and the harness.
+- Bound: the watchdog ends the process 1.75 to about 2.4 s after the thread gets stuck (2 s of silence from the last beat, which is up to 0.25 s old; then up to 0.1 s for the tick and 0.25 s for the log). Process death removes the tap (reasoned, live). The owner is told "up to about 3 seconds".
+- The system also disables a tap that does not answer (`kCGEventTapDisabledByTimeout`, header), but **neither the header nor Apple's page gives the time**. So it may come sooner or later than our watchdog, and we do not count on it. If it comes first, keys work again earlier; the stuck thread cannot report it, and the run still ends by the watchdog.
+- Whether held keys arrive afterwards or are lost is unknown (live). The mouse is not in the tap's event mask, so it should go on working (reasoned).
+- Before the tap is created the tool prints: "In a moment no keyboard will work for up to about 3 seconds. Do not type. The mouse works. The run ends by itself."
+- The harness case `stuck-tap` is now triggered by `--exit stuck` itself, so it runs the same code as the live command. Its separate fault `blockTap` goes.
+
+**C29.** A leak is a leak: during a talk, a held Next would move the slides in the front app.
+- The current `repeats` cannot decide it: it also counts a key held on the **laptop**, which must pass. New count `heldLeaks`: a repeat of a key whose last down was swallowed. At most one per hold, because from then on the key counts as seen. `repeats` stays, as information.
+- `heldLeaks` > 0: row 10 is `doesn't`, note "N times a held key reached other apps". This is checked before the totals.
+- New number `longestHoldMs`: the longest time from down to up of a learned key by the clicker's reports. Below 2000, or missing, a passing row 10 is `works with caveat`, note "Next was not held for 2 s".
+- The tap itself does not change: a repeat still passes. Swallowing it would mean guessing whose key is held. If `heldLeaks` is the **only** reason for `doesn't`, FINDINGS says so: route B then fails as built here, and a rule for repeats would be a new design question for M3, not proven impossible.
+
+**C30.** Read in the code: the callback waits only with `--swallow`, only for a learned key, only for an event that is no repeat, has a clear timestamp and has no report within 50 ms. The witness and the listen-only tap never wait. A key of the proven keyboard waits only until its own report comes. The full 20 ms is reached by a learned key from a device we do not listen to, such as a second keyboard or a program.
+- **What is wrong:** the deadline is "now + 20 ms", taken when the callback starts. Callbacks run one after the other, so several such events in a row each wait 20 ms, and all keys behind them wait too.
+- **Fix:** the deadline is the earlier of now and the event's timestamp, plus 20 ms. An event that already waited in the queue uses up its time there. Then our waiting holds back **no** event, learned or not, for more than 20 ms after its own timestamp, however many come (reasoned: events come in the order of their timestamps). An event that is already late is still matched with a report that is there; it only does not wait.
+
+**C31.** What the sources say:
+- Headers: `CGPreflightPostEventAccess` and `CGPreflightListenEventAccess` check "whether the current process already has" access; the `CGRequest…` pair is "potentially prompting". `AXIsProcessTrustedWithOptions` prompts only if `kAXTrustedCheckOptionPrompt` is set; `AXIsProcessTrusted()` takes no options and mentions no prompt.
+- Apple (WWDC19, 701): `IOHIDCheckAccess` checks without a prompt. A tap that modifies events "requires authorization for accessibility features".
+- Source: `IOHIDCheckAccess(kIOHIDRequestTypePostEvent)` asks about **posting** events, a permission of its own, not about Accessibility.
+- Reported (forum threads 744440, 758554, 129383; search summaries only, the pages could not be opened): Apple's support engineer names the listen and post checks for taps; another answer names `AXIsProcessTrusted()`; and one report has the two disagree on macOS 15.
+
+No document says which of the two decides for a discarding tap. So `hasAccessibility` is true only if **both** `IOHIDCheckAccess(kIOHIDRequestTypePostEvent)` is granted **and** `AXIsProcessTrusted()` is true, besides Input Monitoring as before. A wrong no costs only a refused run (exit 3); the message names the check that said no. A wrong yes from both is still possible: a dialog appears, creation fails and the run ends with everything closed. Never used: `AXIsProcessTrustedWithOptions`, `CGRequestPostEventAccess`, `CGRequestListenEventAccess`.
+
+**C32.**
+- `handle` passes key ups to `count`: **confirmed**. The rule needs them, and below the matcher `count` still looks at downs only.
+- `devicesChanged` ends a swallowing run when the clicker leaves: **confirmed**. It is C24's own rule; the file table had left it out.
+- `listen` leaves out `witness` if the laptop sent a learned key: **confirmed**. Row 4 then has no control run, so step 5 has to be repeated.
+
 ## Goal and non-goals
 
 Goal: per clicker, a pass/fail table; and for M3, the capture route, with evidence.
@@ -121,8 +163,8 @@ No input code exists. The pattern is `Spikes/output-window` on `spike/s4-capture
 | Transport | "USB", "Bluetooth", "BluetoothLowEnergy", also "FIFO", "SPI", "Virtual" and others. Here the built-in keyboard and trackpad are `FIFO` with `Built-In` = 1; on external devices the key is **absent**, not 0 | header, probe |
 | Counting keyboards misleads | One gaming mouse here shows three interfaces, **two with primary usage keyboard** | probe |
 | Tap options | `listenOnly` or `defaultTap` (can discard). HID-level taps are root only; use the session tap | header, Apple |
-| Tap permission | Listen-only: Input Monitoring. Modifying: Accessibility. **Creating a tap without permission returns nil and shows a dialog** (WWDC19, 701) | Apple |
-| Tap disabled | "If a tap becomes unresponsive or a user requests taps be disabled", the callback gets `kCGEventTapDisabledByTimeout` / `…ByUserInput`; it can be re-enabled. The timeout's length is not documented | header |
+| Tap permission | Listen-only: Input Monitoring. Modifying: Accessibility. **Creating a tap without permission returns nil and shows a dialog** (WWDC19, 701). Which silent check matches a modifying tap is not documented: we ask two **[C31]** | Apple |
+| Tap disabled | "If a tap becomes unresponsive or a user requests taps be disabled", the callback gets `kCGEventTapDisabledByTimeout` / `…ByUserInput`; it can be re-enabled. The timeout's length is not documented, neither there nor on Apple's page for the event type (fetched 2026-12-22) **[C28]** | header, Apple |
 | Tap removal | "Releasing the CFMachPortRef will release the tap". At process death the port goes too | header; second part reasoned, live |
 | Does a CGEvent name its device? | No field for it: there is keyboard type, source process, user data and state id. Keyboard type is a type, not an identity | header |
 | CoreHID | Every declaration is macOS 15+. `seizeDevice()`: freed only when the client is deinitialised; errors include `notPrivileged`, `exclusiveAccess`. The page says nothing about root | header, Apple |
@@ -250,7 +292,7 @@ refused: these exits are not proven by their latest run
 | Exit | How |
 |---|---|
 | Time, Control-C, terminate, hang-up | `ExitGuard`: SIGINT, SIGTERM, SIGHUP on a background queue. Close devices, disable and release the tap, log, exit |
-| Main, HID or tap thread stuck | Each beats every 250 ms. A background timer calls `_exit` if one is silent for 2 s, or if release takes more than 1 s |
+| Main, HID or tap thread stuck | Each beats every 250 ms. A background timer calls `_exit` if one is silent for 2 s, or if release takes more than 1 s. **[C28]** `--exit stuck` blocks the capture thread, but with `tap --swallow` the tap's own thread: then no keyboard works for up to about 2.4 s |
 | Crash, Control-\\ | SIGQUIT, SIGABRT, SIGTRAP, SIGILL, SIGSEGV, SIGBUS, SIGFPE set to `SIG_DFL` first thing in `main`. Otherwise Swift's crash reporter holds the process, and the seize, for 30 s (found in S4) |
 | Control-Z | SIGTSTP, SIGTTIN, SIGTTOU ignored: a stopped process would keep its seize |
 
@@ -258,7 +300,7 @@ The last resort is always process death; the kernel then releases the seize. The
 
 **8. Root.** Only `seize` may run under `sudo`; every other command refuses as root. The guard is the same: as root the system would also allow seizing the owner's keyboard. Log files are given back to the owner (`fchown` to `SUDO_UID`, opened with `O_NOFOLLOW`). **[C16]** The profile is read the same way: no symlink, a regular file, at most 64 KB. It is input, not permission: the guard decides anew.
 
-**9. Tap rules.** `tap` is listen-only by default. With `--swallow` an event is discarded only if **all** hold: key down or up; its key code belongs to a learned usage; no modifier beyond the learned ones; and an unused press or release of that usage from the clicker arrived within 50 ms of the event's timestamp. If the HID report has not come yet, the callback waits up to 20 ms, then **lets the event through**. In doubt it always passes on. When the system disables the tap, the tool never re-enables it: it logs the reason and ends.
+**9. Tap rules.** `tap` is listen-only by default. With `--swallow` an event is discarded only if **all** hold: key down or up; its key code belongs to a learned usage; no modifier beyond the learned ones; and an unused press or release of that usage from the clicker arrived within 50 ms of the event's timestamp. If the HID report has not come yet, the callback waits until at most 20 ms after the event's timestamp **[C30]**, then **lets the event through**. System repeats never wait and always pass **[C29]**. In doubt it always passes on. When the system disables the tap, the tool never re-enables it: it logs the reason and ends.
 
 ### Contracts (ClickerKit)
 
@@ -354,6 +396,7 @@ The child's made-up registry has a laptop keyboard and a clicker. Its opener not
 | the same three, during the keyboard proof | As above, before the first press | Ends within 1 s; everything closed; no row 0 record |
 | `stuck-capture` | `--exit stuck` | Forced end: exit code 1, 2 to 4 s after it got stuck; `fired: stuck` |
 | `stuck-main` | The main thread is blocked | The same, and `stuck` logged |
+| `stuck-tap` | **[C28]** `tap --swallow --exit stuck`: the tap's thread is blocked | Forced end 2.7 to 5 s from the open (it gets stuck 1 s after the open, as in C26); `fired: stuck` |
 | `stuck-close` | The opener never returns from close | Forced end 1 to 2 s after the request |
 | `crash` | `--exit crash` | Ended by SIGABRT within 1 s; `fired: crash` logged; no "Press space" |
 | `trap` | A Swift runtime trap on the capture queue | Ended by a signal within 1 s; no "Press space" |
@@ -408,7 +451,7 @@ One table line per row **and condition**. Conditions are `clicker/transport/rout
 | 7 | Latency | Median, p95, maximum of callback − timestamp; interval between double fires under 250 ms | – (tool only): `works` if p95 ≤ 20 ms. **[C10]** Under 30 presses: not measured (question 5) |
 | 8 | Sleep and wake | Whether the device left the registry; presses counted after the pause | First press after waking counted? `--pressed N` gives the lost ones |
 | 9 | Drop and reconnect | Arrival → held, in ms, the slowest if there are several. Pass ≤ 2 s (M3's target). **[C10]** Never came back: not measured. Came back but not re-seized: false, without a time | First press after reconnecting stayed out of TextEdit |
-| 10 | Tap fallback | **[C13]** Totals for the learned keys: swallowed = the clicker's downs by HID; let through = the proven keyboard's downs by HID; no disable by the system. An event does not name its device, so a swapped pair would not be noticed | Same keys typed on the laptop while clicking still arrive |
+| 10 | Tap fallback | **[C13]** Totals for the learned keys: swallowed = the clicker's downs by HID; let through = the proven keyboard's downs by HID; no disable by the system. An event does not name its device, so a swapped pair would not be noticed. **[C29]** `heldLeaks` = 0, otherwise `doesn't`; Next held for 2 s at least once, otherwise a caveat | Same keys typed on the laptop while clicking still arrive |
 | 11 | Key mapping (manual, question 3) | **[C8]** The mapping was set at start and end; `listen` still saw ≥ 5 presses with the learned usage | Nothing happened in TextEdit, Finder, Keynote |
 
 Verdicts: `works` = tool true and owner yes; `works with caveat` = the same, with text or uncaptured interfaces; `doesn't` = either negative; `look at the screen` = no answer yet; `not run`. Rows 3 and 7 need no owner.
@@ -431,6 +474,8 @@ The sentence must not contain learned keys: the owner types `asdf asdf` without 
 | 2 | A: seize as root | 3, 4, 5, 6, 9 as `root`, and the owner accepts a privileged helper |
 | 3 | C: key mapping | 11 |
 | 4 | B: event tap | 10 |
+
+**[C29]** If route B fails only because of `heldLeaks`, FINDINGS says that a rule for repeats was not tried.
 
 `works with caveat` passes, and the caveat is repeated; `look at the screen` and `not run` do not. If none fits: not decided, name the missing lines. A clicker that fails under every route goes on a "not supported" list. Lines with env `options` or `karabiner` do not change the route; they become advice.
 
@@ -466,6 +511,7 @@ One branch and small pull request per unit, stacked. No attribution lines in com
 | **U2 Registry, exits, capture** | `Sources/ClickerKit/{Exits,CaptureSession}.swift` (reuse `Exit` from `Arguments.swift`), `Sources/clicker-spike/{Registry,SystemExits,HIDCapture,Commands}.swift`, `main.swift`, tests `ExitTests`, `SessionTests`; the `heldByOther`, mapping and row 0 checks. Commands `list`, `self-check`, `access`, `learn`, `exits`, `listen`, `seize`; outside check in `note` | U1 | Opus / medium: a mistake can take the keyboard |
 | **U2 fix round** | C21 to C23: the files named there | U2 | Opus / medium |
 | **U3 Tap** | `Sources/ClickerKit/TapMatcher.swift`, `Sources/clicker-spike/EventTap.swift`, `TapMatcherTests`; `tap`, the witness, rows 4 and 10 counts; the `tap` branches of `Commands.swift`, `main.swift` and `note`; **and exactly the edits below [C24]** | U2 fix round | Opus / medium: it can swallow keys |
+| **U3 fix round** | C28 to C31: the files named there, plus the review's findings | U3 | Opus / medium |
 | **U4 CoreHID attempt** | Only after live row 3, see above | live stage | Sonnet / medium |
 
 **U3's edits in U2's files [C24].** Everything not listed stays as it is.
@@ -476,7 +522,7 @@ One branch and small pull request per unit, stacked. No attribution lines in com
 | `SpikeRun/SystemExits.swift` | Add the tap thread with its run loop, and beats on it | Change signals, timer, the other beats, `exitProcess` |
 | `SpikeRun/Run.swift` | Pass the tap through | Anything else |
 | `CaptureSession.swift` | Add an optional `tap` (protocol, implemented in `EventTap.swift`) to `Surroundings`; in `release()` **one** call that disables and removes the tap, before the devices are closed and after the exit is logged; a `beginTap`; in `hasBegun` include the tap in "seen at the start"; hand presses of clicker and keyboard to matcher and witness in `count` and `keyboardKey`; add `witness`, `witnessAll` and row 10 in `writeResults`; replace `isExclusive` by a new `takesKeys` (seize **or** swallowing tap) where a physical keyboard is demanded and where row 3 is not meant | Change `open`, `openAll`, `close`, `openOptions`, `SeizePermit`, `beginSeize`, `judgeSeize`, `seizeAgain`, or the proof |
-| `Preflight.swift` | Add the kind `tap(swallow:exit:)`, the 10 s cap for its `--exit`, and for `--swallow` the check for Accessibility (`IOHIDCheckAccess` with `kIOHIDRequestTypePostEvent`: checks only). Missing: exit 3, before any tap is created | Change the order or the other branches |
+| `Preflight.swift` | Add the kind `tap(swallow:exit:)`, the 10 s cap for its `--exit`, and for `--swallow` the check for Accessibility (**corrected in [C31]**: `IOHIDCheckAccess` with `kIOHIDRequestTypePostEvent` **and** `AXIsProcessTrusted()`; both only check). Missing: exit 3, before any tap is created | Change the order or the other branches |
 | `Outside.swift` | Nothing: `clientsLeft` already takes clients **and** taps; the caller adds the taps for `tap/…` | – |
 | `World.swift`, `exit-harness` | Add a made-up tap; the cases `stuck-tap`, and `time` for `tap --swallow` | Loosen an existing case |
 
@@ -502,6 +548,8 @@ Rules for the swallowing tap: it needs the guard's answer (`mayCapture`, fresh r
 
 **U3 tests.** Swallowed only with a matching HID press; press from the laptop alone passes; both at once: only one is swallowed; HID report 10 ms late: swallowed; 25 ms late: passed; key up follows its key down; extra modifier passes; disabled by the system → ends, never re-enabled; the default is listen-only. **[C24]** The tap is stopped once for every cause, before the devices are closed; a tap thread that is silent for 2 s ends the process; a swallowing tap without a guard's answer cannot be made; clicker gone → ended; no Accessibility → exit 3 and no tap; a run without tap does not watch the tap thread.
 
+**U3 fix round tests.** C28: `--exit stuck` asks to block `tap` for `tap --swallow` and `capture` for every other command; the warning is printed before the tap is created; harness `stuck-tap`. C29: swallowed down, then repeats: `heldLeaks` 1 and row 10 false; a key held on the laptop only: 0 and no effect; held 2 s without a leak: `works`; not held: caveat. C30: an event whose timestamp is 20 ms old does not wait; one 15 ms old waits 5 ms at most; five learned events without a report, 1 ms apart: the last passes no later than 20 ms after its timestamp; a report 10 ms late still swallows. C31: `accessibility` false: exit 3 and no tap (exists); the two calls themselves are checked by reading.
+
 **U2 fix round tests.** C22: two keyboard interfaces with different descriptors: only the sender is seized; the same descriptor twice, or none: `interfaceUnclear`; a changed descriptor on return: `interfaceMissing`; an old profile file: learn again. C23: at 60 s without proof the run ends with nothing ever opened exclusively; with the longest run every exclusive open and its close lie within `--seconds`.
 
 **Acceptance, each unit**
@@ -516,6 +564,7 @@ grep -rnE "import (IOKit|CoreGraphics|ApplicationServices|AppKit|Carbon)" Spikes
 scripts/test.sh                                               # still passes
 grep -rn "IOHIDManagerOpen(" Spikes/clicker-capture/Sources   # nothing
 grep -rn "kIOHIDOptionsTypeSeizeDevice" Spikes/clicker-capture/Sources   # U2: exactly one place, behind the guard
+grep -rnE "AXIsProcessTrustedWithOptions|CGRequest(Post|Listen)EventAccess" Spikes/clicker-capture/Sources   # nothing [C31]
 grep -rnE "/Users/|SerialNumber|PhysicalDeviceUniqueID" Spikes/clicker-capture --exclude-dir=.build --exclude-dir=runs   # nothing
 ```
 Before the live stage a fresh reviewer reads the guard, the exits and the tap rules (Opus, high at most).
@@ -531,13 +580,15 @@ You need the clicker, its cable or pairing, and TextEdit with an empty document.
 2. `T list`. Plug in or pair the clicker, `T list` again: a new group. The Mac's own keyboard must say `refused: builtIn`. **If not, stop.**
 3. `T learn C1`. Answer rows 1 and 2.
 4. Exits, clicker open but not seized: `T exits C1 --exit time --seconds 5`, then `stuck`, `crash`, `control-c`, `terminate` (the tool prints the `kill` line for a second window), `hangup` (close the window). `T note 0 yes|no` after each, before the next run **[C17]**. **If one says `doesn't`, stop.**
-5. Wake the clicker first (press a button): `listen` refuses while it is asleep. Control run: `T listen C1`, TextEdit in front, 10 presses, then type `asdf asdf` on the laptop. The cursor should move; that is expected here.
+5. Wake the clicker first (press a button): `listen` refuses while it is asleep. Control run: `T listen C1`, TextEdit in front, 10 presses, then type `asdf asdf` on the laptop. The cursor should move; that is expected here. Use none of the clicker's keys on the laptop, otherwise repeat this step **[C32]**. That includes Fn+arrows, which arrive as Page Up, Page Down, Home and End **[C34]**: do not scroll with them here or in steps 6 to 9.
 6. Seize without root: `T seize C1 --seconds 10`. "Not privileged" is the expected answer for a keyboard clicker; it is a result, not a fault. If it **works**, leave out `sudo` in steps 7 to 9.
 7. If you agreed to question 1 **[C4]**: `sudo T seize C1 --exit time --seconds 10`, then `--exit stuck`, `control-c`, `hangup`. After each: does the clicker work in TextEdit again? `T note 0 yes|no`. **If one says `doesn't`, stop.** Until all four pass, longer runs are refused.
-8. `sudo T seize C1`: 30 presses with TextEdit in front while you type `asdf asdf` again and again on the laptop (no key the clicker uses), then 10 presses with Finder in front. Answer rows 4, 5 and 6, the last with `--pressed 40`.
+8. `sudo T seize C1`: 30 presses with TextEdit in front while you type `asdf asdf` again and again on the laptop (no key the clicker uses, no Fn+arrow **[C34]**), then 10 presses with Finder in front. Answer rows 4, 5 and 6, the last with `--pressed 40`.
 9. Reconnect: the same with `--seconds 180`. Unplug the dongle, or switch the clicker or Bluetooth off, wait 10 s, connect again, press 5 times. Row 9.
 10. Sleep (Bluetooth): `T listen C1 --seconds 300`. Leave the clicker alone for 4 minutes, then press 5 times. Row 8.
-11. Fallback: allow Terminal under **Accessibility**, restart it. `T tap C1`, then `T tap C1 --swallow --exit time --seconds 10` and `--exit stuck`, each with `T note 0`, then `T tap C1 --swallow`: click, and type the same keys (arrows, Page Down) on the laptop. Row 10.
+11. Fallback: allow Terminal under **Accessibility**, restart it. **Do not remove that permission while a `tap` run is going on**: people report that the keyboard can then hang. `T tap C1`, then `T tap C1 --swallow --exit time --seconds 10`, `T note 0`.
+    - `T tap C1 --swallow --exit stuck`. **On purpose, no keyboard works for up to about 3 seconds, the laptop's included.** Do not type; the mouse should work; the run ends by itself **[C28]**. Then check that the laptop's keyboard and the clicker work in TextEdit, and `T note 0`. **If one says `doesn't`, stop.**
+    - `T tap C1 --swallow` with TextEdit in front: click, and type the clicker's learned keys on the laptop, but only those that need no Fn: arrows, B, Period, Space **[C34]**. If the clicker sends only Page Up and Page Down, connect a keyboard that has these keys, type `go` on that one and use it for this step; without one, row 10 stays not measured. Then **hold Next for 3 seconds, once** **[C29]**; first check that System Settings → Keyboard → key repeat is not off. Press nothing in the last second of the run. Row 10.
 12. Optional, question 3. Key mapping; fill in the numbers from `T list`:
     `hidutil property --matching '{"VendorID":V,"ProductID":P}' --set '{"UserKeyMapping":[{"HIDKeyboardModifierMappingSrc":0x70000004E,"HIDKeyboardModifierMappingDst":0x70000006F}]}'` (Page Down → F20). **Check that V and P are the clicker's.** `T listen C1 --mapped`, press Next in TextEdit, Finder and Keynote, row 11. Undo: the same command with `"UserKeyMapping":[]`, then unplug the clicker; a restart also clears it.
 13. Repeat 3, 5 to 8 with `--env options` and `--env karabiner`, if you agreed to install them. For Karabiner, first exclude the laptop's keyboard in its device settings, otherwise the tool refuses (`virtualKeyboard`); with the clicker still handled by Karabiner `heldByOther` is the expected answer, then exclude the clicker too and repeat. Only then the next clicker.
@@ -549,7 +600,7 @@ Optional: film clicker and screen together in slow motion. That is the only way 
 
 1. **The root rule changes the product**, not just the spike: a privileged helper, or a weaker route.
 2. **Taking away the owner's keyboard.** Answered by the keyboard proof, the guard, exits proven first, 10 s first runs, and process death as the last resort. As root only our guard protects the keyboard.
-3. **The fallback can guess wrong** if clicker and laptop send the same key within 50 ms. It prefers letting a press through, so a clicker press may reach the front app.
+3. **The fallback can guess wrong** if clicker and laptop send the same key within 50 ms. It prefers letting a press through, so a clicker press may reach the front app. A held Next is expected to reach it **[C29]**.
 
 Also: results hold for macOS 26.7 only; and a clicker sold later may behave differently from the ones tested.
 
@@ -573,6 +624,9 @@ None blocks the static stage; 4 blocks the live stage.
 - Whether `CGGetEventTapList` works without permission; it is used in `note` in the live stage only.
 - Whether `UserKeyMapping` leaves the values seen by `listen` unchanged, and whether F20 is ignored by PowerPoint and Keynote.
 - Whether event and HID timestamps are close enough for the 50 ms rule; `tap` logs the differences.
+- Which permission check decides for a tap that can discard events, and whether the two we ask can both be wrong **[C31]**.
+- How long the system waits before it disables a tap that does not answer, whether keys held back by it arrive later, and whether the mouse stays free **[C28]**.
+- Whether the system repeats a held clicker key whose down was swallowed **[C29]**.
 - Whether CoreHID can seize a keyboard without root.
 - What transport Karabiner's virtual keyboard states, whether its hold on a device shows in `ClientOptions`, and what its device setting is called. If neither shows, the kernel's `exclusiveAccess` is what is left.
 - Whether a clicker describes its interfaces identically after a reconnect, and whether every clicker's descriptor is readable (it was for all devices here).
@@ -582,3 +636,8 @@ None blocks the static stage; 4 blocks the live stage.
 
 - **C26, stuck cases, lower bound.** The watchdog counts from the last beat, which can be up to 0.25 s before the thread got stuck, so the forced end may come just under 2 s after it. The harness accepts 1.7 to 4 s for `stuck-main` and 2.7 to 5 s from the open for `stuck-capture` (the thread gets stuck 1 s after the open). This replaces "2 to 4 s" in C21's table.
 - **C27, harness shape, confirmed as built.** A small process between the parent and the tool owns the terminal, as a shell does, and passes hang-up on. SIGILL, SIGSEGV, SIGBUS and SIGFPE have their own cases (raised, not caused by a real fault): 26 cases in all.
+
+## Changes after the reviews (orchestrator, 2026-12-22)
+
+- **C33, an exit under seize needs a seize at that moment** (review finding M1; extends C17). A `seize --exit` run counts as `passed` only if the clicker was held exclusively when the exit fired. If it had dropped out before, the run is `notMeasured` and unlocks nothing; the note says so and the run is repeated.
+- **C34, laptop keys for the tap rows** (review findings T1, T2; corrects C30). macOS translates Fn+arrow keys above the device, so the laptop's report and its event name different keys; such a key is not recognised as the laptop's and takes the full 20 ms wait. Run sheet steps for rows 4 and 10 use only laptop keys that need no Fn. The control run of row 4 counts only if at least one event was paired with a clicker report.

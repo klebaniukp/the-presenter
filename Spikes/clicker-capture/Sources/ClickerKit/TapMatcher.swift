@@ -130,6 +130,14 @@ public struct TapMatcher: Sendable {
     /// Event minus report, in milliseconds, for each pair of the clicker.
     private(set) var gaps: [Double] = []
 
+    /// When the clicker held a key down, for the last second. `up` nil: it still does.
+    private var presses: [Int: [(down: Double, up: Double?)]] = [:]
+    /// Downs that went through without a report while the clicker pressed the same key. They may be its own:
+    /// one press can make two events.
+    private(set) var nearClicker = 0
+    /// The longest press of a learned key by the clicker's reports, in seconds.
+    private(set) var longestHold = 0.0
+
     public init(learned chords: some Sequence<Chord>) {
         learned = Dictionary(
             chords.compactMap { chord in keyCode(of: chord.usage).map { (chord, $0) } }, uniquingKeysWith: { $1 })
@@ -141,7 +149,27 @@ public struct TapMatcher: Sendable {
     /// A report of the clicker.
     public mutating func hid(_ chord: Chord, _ edge: Edge, at time: Double) {
         guard let code = learned[chord] else { return }
+        press(code, edge, at: time)
         add(Report(isClicker: true, modifiers: chord.modifiers, at: time), to: Slot(keyCode: code, edge: edge))
+    }
+
+    /// A chord of the clicker that was not learned. It swallows nothing, but its event is the clicker's.
+    mutating func unlearned(_ chord: Chord, _ edge: Edge, at time: Double) {
+        guard let code = keyCode(of: chord.usage), knows(keyCode: code) else { return }
+        press(code, edge, at: time)
+    }
+
+    private mutating func press(_ code: Int, _ edge: Edge, at time: Double) {
+        var recent = (presses[code] ?? []).filter { $0.up ?? .infinity > time - Self.keeps }
+        if edge == .down {
+            recent.append((time, nil))
+            let gone = unexplained[Slot(keyCode: code, edge: .down)] ?? []
+            nearClicker += gone.count { abs($0 - time) <= Self.window }
+        } else if let last = recent.indices.last, recent[last].up == nil {
+            recent[last].up = time
+            longestHold = max(longestHold, time - recent[last].down)
+        }
+        presses[code] = recent
     }
 
     /// A report of the proven keyboard.
@@ -177,12 +205,17 @@ public struct TapMatcher: Sendable {
     }
 
     /// The other apps have seen this key go down or repeat, so its up must reach them too.
-    mutating func seen(keyCode: Int) { swallowedDowns.remove(keyCode) }
+    /// True: its down was swallowed.
+    @discardableResult mutating func seen(keyCode: Int) -> Bool { swallowedDowns.remove(keyCode) != nil }
 
     /// The event went through without a report. One that comes later belongs to it and swallows nothing.
     public mutating func letThrough(keyCode: Int, _ edge: Edge, at time: Double) {
         guard knows(keyCode: keyCode) else { return }
         swallowedDowns.remove(keyCode)
+        let isNear = (presses[keyCode] ?? []).contains {
+            time >= $0.down - Self.window && time <= ($0.up ?? .infinity) + Self.window
+        }
+        if edge == .down, isNear { nearClicker += 1 }
         let slot = Slot(keyCode: keyCode, edge: edge)
         unexplained[slot] = (unexplained[slot] ?? []).filter { $0 > time - Self.keeps } + [time]
     }
@@ -205,7 +238,8 @@ public struct TapMatcher: Sendable {
 ///
 /// Unchecked: everything is touched under `lock`, which is never held while waiting.
 public final class TapWatcher: @unchecked Sendable {
-    /// Seconds the callback may wait for a report. Then the event goes through.
+    /// Seconds after its timestamp that an event may be held back for a report. Then it goes through. Counted
+    /// from the timestamp, so that the waits of several events cannot add up.
     static let patience = 0.02
 
     struct Counts: Equatable {
@@ -216,6 +250,12 @@ public final class TapWatcher: @unchecked Sendable {
         var swallowed = 0
         var letThrough = 0
         var repeats = 0
+        /// Holds of the clicker that leaked: a repeat of a key whose down was swallowed. One per hold.
+        var heldLeaks = 0
+        /// Learned downs that went through and may be the clicker's.
+        var nearClicker = 0
+        /// In seconds.
+        var longestHold = 0.0
         /// Learned downs of the clicker by its reports.
         var clickerDowns = 0
     }
@@ -231,10 +271,10 @@ public final class TapWatcher: @unchecked Sendable {
     private var isWaiting = false
     private var isStopped = false
 
-    /// `uptime` and `pause` are only given in tests.
+    /// `uptime`: the mach clock in seconds, as in `TapEvent`. It and `pause` are only given in tests.
     init(
         _ request: TapRequest, learned: some Sequence<Chord>,
-        uptime: @escaping @Sendable () -> Double = { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 },
+        uptime: @escaping @Sendable () -> Double = { Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9 },
         pause: (@Sendable (Double) -> Void)? = nil
     ) {
         mayDiscard = request.mayDiscard
@@ -243,7 +283,14 @@ public final class TapWatcher: @unchecked Sendable {
         self.pause = pause
     }
 
-    var counts: Counts { lock.withLock { counted } }
+    var counts: Counts {
+        lock.withLock {
+            var counts = counted
+            counts.nearClicker += matcher.nearClicker
+            counts.longestHold = matcher.longestHold
+            return counts
+        }
+    }
     var gaps: [Double] { lock.withLock { matcher.gaps } }
 
     func clicker(_ chord: Chord, _ edge: Edge, at time: Double) {
@@ -251,6 +298,10 @@ public final class TapWatcher: @unchecked Sendable {
             if edge == .down { counted.clickerDowns += 1 }
             matcher.hid(chord, edge, at: time)
         }
+    }
+
+    func clickerUnlearned(_ chord: Chord, _ edge: Edge, at time: Double) {
+        report { matcher.unlearned(chord, edge, at: time) }
     }
 
     func keyboard(_ chord: Chord, _ edge: Edge, at time: Double) { report { matcher.keyboard(chord, edge, at: time) } }
@@ -271,8 +322,7 @@ public final class TapWatcher: @unchecked Sendable {
         }
     }
 
-    /// Whether the event goes on to the other apps. Always true without a permit to swallow. Takes `patience`
-    /// at most.
+    /// Whether the event goes on to the other apps. Always true without a permit to swallow.
     public func passes(_ event: TapEvent) -> Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -284,7 +334,8 @@ public final class TapWatcher: @unchecked Sendable {
         // The device sends no report for a repeat, so there is nothing to match it with.
         if event.isRepeat {
             counted.repeats += 1
-            matcher.seen(keyCode: event.keyCode)
+            // A tap that only listens has swallowed nothing.
+            if matcher.seen(keyCode: event.keyCode), mayDiscard { counted.heldLeaks += 1 }
             return true
         }
         let decision = decide(event)
@@ -300,11 +351,13 @@ public final class TapWatcher: @unchecked Sendable {
     private func decide(_ event: TapEvent) -> TapDecision {
         guard let time = event.at else {
             matcher.seen(keyCode: event.keyCode)
+            // It may be the clicker's.
+            if event.edge == .down { counted.nearClicker += 1 }
             return .pass
         }
         let ask = { [self] in matcher.event(keyCode: event.keyCode, event.edge, modifiers: event.modifiers, at: time) }
         var decision = ask()
-        let deadline = uptime() + Self.patience
+        let deadline = min(uptime(), time) + Self.patience
         while decision == .wait, mayDiscard, !isStopped {
             let left = deadline - uptime()
             guard left > 0 else { break }

@@ -88,7 +88,10 @@ public func exitCheck(
         expected: expected, fired: end?.fired, endedOtherwise: end != nil && end?.fired == nil, seenAtStart: seen,
         stillThere: alive || left > 0)
     let findings = [
-        end.map { $0.fired.map { "ended by \($0.rawValue)" } ?? "ended for another reason" } ?? "no end logged",
+        end.map { end in
+            end.fired.map { "ended by \($0.rawValue)" }
+                ?? (end.note.isEmpty ? "ended for another reason" : "ended for another reason: \(end.note)")
+        } ?? "no end logged",
         seen ? nil : "client not seen at the start", alive ? "the process is still there" : nil,
         left > 0 ? "\(left) of its clients left" : nil,
     ]

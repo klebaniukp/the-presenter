@@ -109,8 +109,8 @@ public final class CaptureSession: @unchecked Sendable {
         public var save: @Sendable (Profile) throws -> Void
         /// Reads the key mapping again at the end of `listen`.
         public var mappingSet: @Sendable () -> Bool?
-        /// Blocks the capture queue for good, for `--exit stuck`.
-        public var block: @Sendable () -> Void
+        /// Blocks that thread for good, for `--exit stuck`.
+        public var block: @Sendable (Watched) -> Void
         /// Aborts, for `--exit crash`.
         public var crash: @Sendable () -> Void
         /// The run is over, with this exit code. Every device is closed.
@@ -122,7 +122,7 @@ public final class CaptureSession: @unchecked Sendable {
             registry: any DeviceRegistry, opener: any DeviceOpener, clock: any SpikeClock, sources: any ExitSources,
             sink: any RecordSink, pid: Int32, timebase: (numer: UInt32, denom: UInt32),
             say: @escaping @Sendable (String) -> Void, save: @escaping @Sendable (Profile) throws -> Void,
-            mappingSet: @escaping @Sendable () -> Bool?, block: @escaping @Sendable () -> Void,
+            mappingSet: @escaping @Sendable () -> Bool?, block: @escaping @Sendable (Watched) -> Void,
             crash: @escaping @Sendable () -> Void, done: @escaping @Sendable (Int32) -> Void,
             tap: (any EventTapping)? = nil
         ) {
@@ -156,8 +156,13 @@ public final class CaptureSession: @unchecked Sendable {
     static let proofSettles = 0.3
     /// When `stuck` and `crash` strike, after the device was opened.
     static let strikesAfter = 1.0
+    static let notSeizedThen = "the clicker was not seized when the exit fired"
     static let pauseSeconds = 60.0
     static let doubleFireMs = 250.0
+    /// A clicker that came back and cannot be opened shared: when it is tried again, and how often. As in
+    /// `reacquire`.
+    static let reopenAfter = 0.2
+    static let reopenTries = 5
 
     private let clearance: Clearance
     private let world: Surroundings
@@ -185,10 +190,19 @@ public final class CaptureSession: @unchecked Sendable {
     private var counts = Counts()
     private var holding = Reacquire.held
     private var lostOnce = false
+    /// The interfaces to seize that the last reading of the registry had, while the clicker is not held.
+    private var listed: Set<UInt64> = []
+    /// When the first of them came back. Nil while the clicker, or a part of it, is away.
     private var arrivedAt: Double?
     private var cameBackUnseized = false
     private var slowestReturnMs: Double?
     private var lastRefusal: Refusal?
+    /// Why the clicker, back again, is not open.
+    private var notOpened: String?
+    private var failedReopens = 0
+    private var failedReopensInARow = 0
+    /// The run ends because the clicker came back and could not be opened. That is a result.
+    private var gaveUp = false
     private var shownSeconds: Int?
 
     private var tapIsOn = false
@@ -536,9 +550,36 @@ public final class CaptureSession: @unchecked Sendable {
             world.say("The clicker is gone. Waiting for it.")
             for interface in captured { close(interface) }
         }
-        guard captured.isEmpty, let (group, targets) = try? sharedTargets(all) else { return }
-        if openAll(targets.map { .shared($0.registryID) }, in: group).allSatisfy({ $0 == nil }) {
-            world.say("The clicker is back.")
+        guard captured.isEmpty else { return }
+        do throws(Refusal) {
+            let (group, targets) = try sharedTargets(all)
+            let failed = openAll(targets.map { .shared($0.registryID) }, in: group).compactMap(\.self)
+            guard !isEnding else { return }
+            if failed.isEmpty {
+                (notOpened, failedReopensInARow) = (nil, 0)
+                return world.say("The clicker is back.")
+            }
+            reopenFailed(failed.map(\.text).joined(separator: ", "))
+        } catch {
+            // Not there, or not yet complete.
+            guard error != .interfaceMissing else { return notOpened = nil }
+            if notOpened != error.rawValue { world.say("The clicker is back but not opened: \(error.rawValue)") }
+            notOpened = error.rawValue
+        }
+    }
+
+    private func reopenFailed(_ codes: String) {
+        notOpened = codes
+        failedReopens += 1
+        failedReopensInARow += 1
+        world.say("The clicker is back but cannot be opened: \(codes)")
+        guard failedReopensInARow < Self.reopenTries else {
+            gaveUp = true
+            return end(.failed("not opened again: \(codes)"))
+        }
+        world.sources.onCapture(after: Self.reopenAfter) { [weak self] in
+            guard let self, !isEnding else { return }
+            devicesChanged()
         }
     }
 
@@ -563,6 +604,11 @@ public final class CaptureSession: @unchecked Sendable {
                 return end(
                     failure == .notPermitted
                         ? .notPermitted : .failed("the clicker cannot be opened: \(failure.text)"))
+            }
+            if swallow, clearance.exit == .stuck {
+                world.say(
+                    "In a moment no keyboard will work for up to about 3 seconds. Do not type. The mouse works. "
+                        + "The run ends by itself.")
             }
             let isOn = startTap(request)
             guard !isEnding else { return }
@@ -665,6 +711,7 @@ public final class CaptureSession: @unchecked Sendable {
     private func seizeChanged(gone: Set<UInt64>, all: [Interface]) {
         if !gone.isEmpty, holding == .held {
             holding = reacquire(holding, .removed).state
+            listed = captured
             for interface in captured { close(interface) }
             (lostOnce, arrivedAt, lastRefusal) = (true, nil, nil)
             world.say("The clicker is gone. Waiting for it.")
@@ -675,24 +722,26 @@ public final class CaptureSession: @unchecked Sendable {
     /// The guard is asked inside `reacquire`, with the reading `all`, before anything is opened.
     private func seizeAgain(_ all: [Interface]) {
         guard !isEnding, case .lost = holding, let profile = clearance.profile, let pressedShape else { return }
-        guard let group = matching(profile, groups(all)).keys.first else { return }
-        let arrival = arrivedAt ?? world.clock.steady
-        arrivedAt = arrival
+        let present = matching(profile, groups(all))
+        noteArrival(profile, present)
+        guard let group = present.keys.first else { return }
         let step = reacquire(holding, .arrived(profile: profile, all: all, proof: proof, confirmed: pressedShape))
         holding = step.state
         if let refusal = step.refusal {
             // Its other interfaces may still be on their way.
-            cameBackUnseized = refusal != .interfaceMissing
+            cameBackUnseized = arrivedAt != nil && refusal != .interfaceMissing
             if refusal != lastRefusal { world.say("Not seized again yet: \(refusal.rawValue)") }
             lastRefusal = refusal
             return
         }
-        cameBackUnseized = true
+        (cameBackUnseized, lastRefusal) = (true, nil)
+        let arrival = arrivedAt ?? world.clock.steady
         let permits = SeizePermit.granted(by: step)
         guard !permits.isEmpty else { return }
         let failures = openAll(permits.map(OpenRequest.exclusive), in: group)
         guard !isEnding else { return }
         let failed = failures.compactMap(\.self)
+        notOpened = failed.isEmpty ? nil : failed.map(\.text).joined(separator: ", ")
         let next = reacquire(holding, failed.isEmpty ? .opened : .openFailed)
         holding = next.state
         if holding == .held {
@@ -707,8 +756,26 @@ public final class CaptureSession: @unchecked Sendable {
                 devicesChanged()
             }
         } else {
+            gaveUp = true
             end(.failed("not seized again: \(failed.map(\.text).joined(separator: ", "))"))
         }
+    }
+
+    /// Only the time from the arrival counts, never the time away: each interface that leaves again resets it.
+    /// One that stayed in the registry all the while has not arrived.
+    private func noteArrival(_ profile: Profile, _ present: [GroupKey: [Interface]]) {
+        let senders = present.values.joined().filter { profile.senders.contains(InterfaceShape(of: $0)) }
+        let now = Set(senders.map(\.registryID))
+        if !listed.isSubset(of: now) { (arrivedAt, cameBackUnseized, notOpened) = (nil, false, nil) }
+        if arrivedAt == nil, !now.isSubset(of: listed) { arrivedAt = world.clock.steady }
+        listed = now
+    }
+
+    /// Whether every interface is ours exclusively right now, by the registry too: a removal may not have been
+    /// reported yet.
+    private var isSeizedNow: Bool {
+        holding == .held && !captured.isEmpty
+            && captured.allSatisfy { isOurs(world.registry.clients(of: $0), ownPID: world.pid, exclusive: true) }
     }
 
     // MARK: The run
@@ -753,7 +820,10 @@ public final class CaptureSession: @unchecked Sendable {
         guard exit == .stuck || exit == .crash else { return seen }
         world.sources.onCapture(after: Self.strikesAfter) { [weak self] in
             guard let self, !isEnding else { return }
-            if exit == .stuck { return world.block() }
+            // Blocked, the run could no longer tell that nothing was seized.
+            if clearance.isExclusive, !isSeizedNow { return end(.failed(Self.notSeizedThen)) }
+            // A tap's own thread is the one that can hold the keys of every keyboard.
+            if exit == .stuck { return world.block(clearance.takesKeys && !clearance.isExclusive ? .tap : .capture) }
             write("0", fired: .crash)
             world.crash()
         }
@@ -762,6 +832,7 @@ public final class CaptureSession: @unchecked Sendable {
 
     private func count(_ press: Press, _ edge: Edge, _ event: KeyEvent, receivedAt: UInt64) {
         guard let action = clearance.profile?.mapping[press.chord] else {
+            watcher?.clickerUnlearned(press.chord, edge, at: seconds(event))
             if edge == .down { world.say("\(text(press.chord)) was not learned") }
             return
         }
@@ -826,7 +897,11 @@ public final class CaptureSession: @unchecked Sendable {
         released = true
         if startIsLogged.isSet {
             if case .exit(let exit) = cause {
-                write("0", fired: exit)
+                if clearance.isExclusive, !isSeizedNow {
+                    write("0", numbers: [Record.endedOtherwiseKey: 1], note: Self.notSeizedThen)
+                } else {
+                    write("0", fired: exit)
+                }
             } else {
                 write("0", numbers: [Record.endedOtherwiseKey: 1], note: cause.name)
             }
@@ -848,6 +923,8 @@ public final class CaptureSession: @unchecked Sendable {
         if case .exit = cause {
             if !wasRunning { world.say("The run itself had not begun.") }
             if clearance.exit == nil { wasRunning ? writeResults() : writeUnseenMapping() }
+        } else if gaveUp, clearance.exit == nil {
+            writeResults()
         }
         let code: Int32 =
             switch cause {
@@ -877,13 +954,7 @@ public final class CaptureSession: @unchecked Sendable {
             writeControl(presses)
             if !counts.hasPaused, world.clock.steady - counts.lastPress >= Self.pauseSeconds { counts.hasPaused = true }
             guard counts.hasPaused || counts.deviceLeft else { return }
-            write(
-                "8", tool: true,
-                numbers: [
-                    Record.pressesKey: Double(counts.pressesAfterPause),
-                    Record.deviceLeftKey: counts.deviceLeft ? 1 : 0,
-                ])
-            sayNotes(["8"], pressed: true)
+            writeWaking()
         case .seize:
             let uncaptured = notCaptured > 0 ? [Record.notCapturedKey: Double(notCaptured)] : [:]
             write(
@@ -901,18 +972,39 @@ public final class CaptureSession: @unchecked Sendable {
             sayNotes(["6"], pressed: true)
             guard lostOnce else { return }
             if cameBackUnseized {
-                write("9", tool: false, note: "came back but was not seized: \(lastRefusal?.rawValue ?? "open failed")")
+                let why = lastRefusal?.rawValue ?? notOpened ?? "open failed"
+                write("9", tool: false, note: "came back but was not seized: \(why)")
             } else if let slowestReturnMs, holding == .held {
                 write("9", tool: true, numbers: [Record.reacquireMsKey: slowestReturnMs])
                 sayNotes(["9"])
             } else {
-                write("9", note: "the clicker never came back")
+                write("9", note: "the clicker was not back at the end")
             }
         case .tap(let swallow, _):
             writeLatency(presses)
             writeTap(swallow: swallow)
             if swallow { sayNotes(["10"]) }
         }
+    }
+
+    /// Row 8. If the tool could not listen, a press that it did not count says nothing about the clicker.
+    private func writeWaking() {
+        let why: String? =
+            if let notOpened {
+                "the clicker came back but was not opened: \(notOpened)"
+            } else if failedReopens > 0 {
+                "presses may be missing: \(failedReopens) failed opens after it came back"
+            } else if captured.isEmpty, counts.pressesAfterPause == 0 {
+                "the clicker was not back at the end"
+            } else {
+                nil
+            }
+        write(
+            "8", tool: why == nil ? true : nil,
+            numbers: [
+                Record.pressesKey: Double(counts.pressesAfterPause), Record.deviceLeftKey: counts.deviceLeft ? 1 : 0,
+            ], note: why ?? "")
+        if why == nil { sayNotes(["8"], pressed: true) }
     }
 
     /// Row 10. An event names no device, so only totals are compared.
@@ -922,6 +1014,7 @@ public final class CaptureSession: @unchecked Sendable {
         var numbers = [
             Record.clickerDownsKey: Double(seen.clickerDowns), Record.swallowedKey: Double(seen.swallowed),
             Record.letThroughKey: Double(seen.letThrough), Record.repeatsKey: Double(seen.repeats),
+            Record.heldLeaksKey: Double(seen.heldLeaks), Record.longestHoldMsKey: seen.longestHold * 1000,
             Record.keyboardLearnedKey: Double(counts.keyboardLearned),
         ]
         if let gap = latency(watcher.gaps.map(abs)) {
@@ -938,8 +1031,14 @@ public final class CaptureSession: @unchecked Sendable {
                 (nil, "listen-only: nothing is swallowed")
             } else if seen.clickerDowns == 0 {
                 (nil, "no press of the clicker")
-            } else if seen.swallowed != seen.clickerDowns || seen.letThrough != counts.keyboardLearned {
+            } else if seen.heldLeaks > 0 {
+                (false, "\(seen.heldLeaks) times a held key reached other apps")
+            } else if seen.swallowed != seen.clickerDowns || seen.letThrough < counts.keyboardLearned {
                 (false, "the totals differ")
+            } else if seen.letThrough > counts.keyboardLearned, seen.nearClicker > 0 {
+                (false, "\(seen.nearClicker) times a learned key got through during a press of the clicker")
+            } else if seen.letThrough > counts.keyboardLearned {
+                (nil, "a learned key came from elsewhere, such as Fn+Down on the laptop")
             } else if counts.keyboardLearned == 0 {
                 (nil, "no learned key was typed on the laptop")
             } else {
@@ -957,11 +1056,11 @@ public final class CaptureSession: @unchecked Sendable {
         ]
     }
 
-    /// Row 7 of `listen`, which is also the control run of the witness. If the keyboard sent a learned key,
-    /// the witness may have seen only that one, so it counts for nothing.
+    /// Row 7 of `listen`, which is also the control run of the witness. It has to have seen the clicker: some
+    /// event belonged to one of its reports. If the keyboard sent a learned key, the count is of both.
     private func writeControl(_ presses: [String: Double]) {
         var witnessed = witnessed
-        if counts.keyboardLearned > 0 { witnessed[Record.witnessKey] = nil }
+        if counts.keyboardLearned > 0 || watcher?.gaps.isEmpty != false { witnessed[Record.witnessKey] = nil }
         writeLatency(presses.merging(witnessed) { first, _ in first })
     }
 

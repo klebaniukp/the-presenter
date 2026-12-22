@@ -52,6 +52,10 @@ public struct Record: Codable, Equatable, Sendable {
     public static let notCapturedKey = "notCaptured"
     /// From arrival to held, in milliseconds (row 9).
     public static let reacquireMsKey = "reacquireMs"
+    /// Times a held key of the clicker reached other apps although its down was swallowed (row 10).
+    public static let heldLeaksKey = "heldLeaks"
+    /// The longest press of a learned key by the clicker's reports. Under 2000: holding Next was not tried (row 10).
+    public static let longestHoldMsKey = "longestHoldMs"
     /// The owner's `--pressed N`, in a note.
     public static let pressedKey = "pressed"
 

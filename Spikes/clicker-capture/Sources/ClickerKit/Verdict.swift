@@ -10,6 +10,9 @@ let latencyPresses = 30.0
 /// Row 9: the longest time from arrival to held that passes.
 let reacquireLimitMs = 2000.0
 
+/// Row 10: how long Next has to be held once, or holding it was not tried.
+let holdMs = 2000.0
+
 /// Rows judged by the tool alone.
 private let toolOnlyRows: Set = ["3", "7"]
 
@@ -95,6 +98,11 @@ private func passes(_ record: Record) -> Bool {
     }
 }
 
+/// Row 10 passed without a long press, so it says nothing about holding Next.
+private func isNeverHeld(_ record: Record) -> Bool {
+    record.row == "10" && passes(record) && record.numbers[Record.longestHoldMsKey, default: 0] < holdMs
+}
+
 /// What the logs say about one row under one condition. Other conditions never enter it.
 struct Evidence {
     /// The result record of the run that started last among those that have one. A later run without a
@@ -121,6 +129,7 @@ struct Evidence {
         if let chosen, chosen.row == "4", chosen.numbers[Record.witnessKey] == nil {
             if !chosen.note.contains("no witness") { remarks.append("no witness") }
         }
+        if let chosen, isNeverHeld(chosen) { remarks.append("Next was not held for 2 s") }
         let runs = Set(results.map(\.run))
         if let chosen {
             let failed = failedRuns.contains(chosen.run)
@@ -154,7 +163,8 @@ struct Evidence {
     }
 
     /// `works` needs a passing result and, except in rows 3 and 7, the owner's `yes`. Row 6 also needs
-    /// `--pressed` to equal the count. Row 4 without a witness is never more than a caveat.
+    /// `--pressed` to equal the count. Row 4 without a witness and row 10 without a long
+    /// press are never more than a caveat.
     func verdict(row: String) -> Verdict {
         guard let result else { return .notRun }
         if !passes(result) || owner?.owner == false { return .no }
@@ -165,7 +175,9 @@ struct Evidence {
         }
         let noWitness = row == "4" && result.numbers[Record.witnessKey] == nil
         let text = owner?.note ?? ""
-        return noWitness || result.numbers[Record.notCapturedKey, default: 0] > 0 || !text.isEmpty ? .caveat : .works
+        let hasCaveat =
+            noWitness || isNeverHeld(result) || result.numbers[Record.notCapturedKey, default: 0] > 0 || !text.isEmpty
+        return hasCaveat ? .caveat : .works
     }
 }
 

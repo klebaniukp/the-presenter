@@ -39,7 +39,7 @@ public func runSession(
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
                 try encoder.encode(profile).write(to: folder.appending(path: "\(profile.alias).json"), options: .atomic)
             },
-            mappingSet: mappingSet, block: { while true { sleep(60) } }, crash: { abort() },
+            mappingSet: mappingSet, block: { block($0, exits) }, crash: { abort() },
             done: { code in
                 // What was typed for the proof must not run as a command in the shell.
                 tcflush(STDIN_FILENO, TCIFLUSH)
@@ -54,6 +54,13 @@ public func runSession(
     }
     exits.capture.activate()
     dispatchMain()
+}
+
+/// Blocks a thread for good, as a call that never returns would. Called on the capture queue.
+private func block(_ thread: Watched, _ exits: SystemExits) {
+    guard thread == .tap, let loop = exits.tapLoop else { while true { sleep(60) } }
+    CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { while true { sleep(60) } }
+    CFRunLoopWakeUp(loop)
 }
 
 /// Lines typed in Terminal, on the capture queue.

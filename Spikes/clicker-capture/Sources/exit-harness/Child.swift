@@ -41,13 +41,6 @@ private final class MadeUpTap: EventTapping {
 
     func remove() { workspace.note("tap off") }
     func isListed() -> Bool { true }
-
-    /// Blocks the tap's thread for good, as a callback would that never returns.
-    func block() {
-        guard let loop = exits.tapLoop else { return }
-        CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { while true { sleep(60) } }
-        CFRunLoopWakeUp(loop)
-    }
 }
 
 /// Unchecked: everything is touched on the capture queue only.
@@ -57,7 +50,6 @@ private final class MadeUpDevices: LiveDevices, DeviceRegistry, @unchecked Senda
     let crashReporter: [Int32: sigaction]
     /// Set before anything runs.
     var queue: DispatchQueue!
-    var tap: MadeUpTap!
     private var connected = [keyboard, clicker(1)]
     private var opened: [UInt64: UInt32] = [:]
     private var opensOfClicker = 0
@@ -120,9 +112,6 @@ private final class MadeUpDevices: LiveDevices, DeviceRegistry, @unchecked Senda
         case .blockMain:
             workspace.note("struck")
             DispatchQueue.main.async { while true { sleep(60) } }
-        case .blockTap:
-            workspace.note("struck")
-            tap.block()
         case .trap:
             workspace.note("struck")
             let empty = opened.keys.filter { $0 == 0 }
@@ -193,7 +182,7 @@ func runChild(_ test: Case, _ workspace: Workspace) throws -> Never {
         senders: [InterfaceShape(of: clicker(1))])
     let clearance = try preflight(
         test.command, asRoot: false, profile: profile, records: provenRecords(), mappingSet: { false },
-        permission: { true }, accessibility: { true })
+        permission: { true }, accessibility: { nil })
     let devices = MadeUpDevices(test, workspace, crashReporter: crashReporter)
     runSession(
         clearance, registry: devices,
@@ -201,9 +190,7 @@ func runChild(_ test: Case, _ workspace: Workspace) throws -> Never {
             devices.queue = queue
             return devices
         },
-        tap: { exits in
-            devices.tap = MadeUpTap(exits, workspace)
-            return devices.tap
-        }, log: try RunLog(directory: workspace.folder.appending(path: "runs"), command: "harness"),
+        tap: { MadeUpTap($0, workspace) },
+        log: try RunLog(directory: workspace.folder.appending(path: "runs"), command: "harness"),
         folder: workspace.folder, mappingSet: { false })
 }
