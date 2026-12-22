@@ -58,6 +58,12 @@ private struct Fixture {
         return file
     }
 
+    /// Opens, but never gives a frame.
+    func clipWithoutFrames(_ name: String) async throws {
+        let whole = try await movies.counting(frames: 15, layout: .indexFirst)
+        try FileManager.default.copyItem(at: try movies.truncatedBeforeTheFirstFrame(whole), to: deck.appendingPathComponent(name))
+    }
+
     func audio(_ name: String) throws {
         try FileManager.default.copyItem(at: try movies.audioOnly(), to: deck.appendingPathComponent(name))
     }
@@ -479,6 +485,66 @@ private enum Size: CaseIterable { case narrower, wider }
             screen.player.stop()
             #expect(second.rate == 0)
             #expect(screen.videos.count == 1) // the last picture stays, as the slide does
+        }
+    }
+
+    @Test func aSlideStartsItsVideosOneByOneUpToALimit() async throws {
+        try await withFixture { fixture in
+            try await fixture.clip("media/clip.mov")
+            try fixture.image("1.png")
+            let clip = video("media/clip.mov", loops: true)
+            let limit = VideoOverlays.limit
+            try fixture.manifest([slide("1.png", Array(repeating: clip, count: limit + 3)), slide("1.png", Array(repeating: clip, count: limit))])
+            let overlays = VideoOverlays(), root = CALayer()
+            overlays.slides = try await Opened(fixture.deck).overlays
+            overlays.setMuted(true)
+            func playing() -> Int { (root.sublayers ?? []).count { ($0 as? AVPlayerLayer)?.player?.rate == 1 } }
+
+            for (page, leftOut) in [(1, 3), (2, 0)] {
+                overlays.show(page: page, on: root, imageRect: CGRect(x: 0, y: 0, width: 200, height: 100))
+                #expect(overlays.leftOut == leftOut)
+                #expect(root.sublayers?.count == 1) // the call itself starts only one
+                try await until("all that may play") {
+                    let shown = root.sublayers?.count ?? 0
+                    #expect(shown <= playing() + 1) // the next one waits for the one before
+                    return playing() == limit
+                }
+                // Time for one too many to be added: another slide's first video starts meanwhile.
+                let meanwhile = VideoOverlays(), other = CALayer()
+                meanwhile.slides = overlays.slides
+                meanwhile.setMuted(true)
+                meanwhile.show(page: 2, on: other, imageRect: .zero)
+                try await until("another slide's second video") { other.sublayers?.count == 2 }
+                meanwhile.stop()
+                #expect(root.sublayers?.count == limit)
+            }
+
+            // Leaving a slide while its videos are still being started: none comes later.
+            overlays.show(page: 1, on: root, imageRect: .zero)
+            overlays.show(page: 3, on: root, imageRect: .zero)
+            #expect(root.sublayers?.isEmpty != false && overlays.leftOut == 0)
+            let other = CALayer()
+            let more = VideoOverlays()
+            more.slides = overlays.slides
+            more.setMuted(true)
+            more.show(page: 2, on: other, imageRect: .zero)
+            try await until("another slide's videos") { other.sublayers?.count == limit }
+            #expect(root.sublayers?.isEmpty != false)
+            more.stop()
+        }
+    }
+
+    @Test func aSilentVideoDoesNotHoldTheOthersBack() async throws {
+        try await withFixture { fixture in
+            try fixture.image("1.png")
+            try await fixture.clip("media/clip.mov")
+            try await fixture.clipWithoutFrames("media/silent.mov")
+            try fixture.manifest([slide("1.png", [video("media/silent.mov"), video("media/clip.mov", loops: true)])])
+            let screen = Screen(fixture.deck)
+            try await screen.started()
+            try await until("the second") { screen.videos.last?.player?.rate == 1 }
+            #expect(screen.videos.count == 2 && screen.videos.first?.player == nil) // still waiting for the first
+            screen.player.stop()
         }
     }
 

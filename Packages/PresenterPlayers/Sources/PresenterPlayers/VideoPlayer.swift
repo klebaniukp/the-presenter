@@ -14,9 +14,10 @@ public final class VideoPlayer: StagePlayer {
     private enum Preparation { case closed, opening, preparing, ready, failed(PlayerError) }
 
     private let url: URL
-    private let videoView: VideoView
-    // Safe mode's overlays put it on a layer of their own; tests read it too.
-    let player = AVQueuePlayer()
+    private let videoView = VideoView()
+    /// A new one for every preparation: the old one's picture stays on the view until the new one has its own.
+    /// Safe mode's overlays put it on a layer of their own; tests read it too.
+    private(set) var player = AVQueuePlayer()
     /// Seconds the first frame may take, once the file is open or the video goes back to the beginning.
     var frameDeadline = 5.0
 
@@ -24,7 +25,15 @@ public final class VideoPlayer: StagePlayer {
     private var preparation = Preparation.closed
     private var clip: Clip?
     private var looper: AVPlayerLooper?
-    private var firstFrame: CVPixelBuffer?
+    /// The loop still on the view while its successor is prepared: without its looper it would go blank.
+    private var oldLooper: AVPlayerLooper?
+    /// How often in a row the layer has called itself ready.
+    private var readyAnswers = 0
+    /// It draws a little after the first time; in 80 starts and restarts with sound, five answers were always enough
+    /// and three were not. Asked every 5 ms or slower, so seven take 30 ms or more.
+    private static let readyAnswersNeeded = 7
+    /// What the view shows while the player has no buffer for the present moment, as just after a jump.
+    private var heldFrame: CVPixelBuffer?
     private var events: PlayerEventSink?
     private var loops = false
     private var isRestarting = false
@@ -38,20 +47,14 @@ public final class VideoPlayer: StagePlayer {
     public private(set) var position: Position?
     public var view: NSView { videoView }
     public var slideCount: Int? { clip == nil ? nil : 1 }
-    public var isMuted: Bool {
-        get { player.isMuted }
-        set { player.isMuted = newValue }
-    }
+    public var isMuted = false { didSet { player.isMuted = isMuted } }
     public var mediaTime: MediaTime? {
         guard position != nil, let clip else { return nil }
         let elapsed = player.currentTime().seconds
         return MediaTime(elapsed: elapsed.isFinite ? min(max(elapsed, 0), clip.duration) : 0, duration: clip.duration)
     }
 
-    public init(url: URL) {
-        self.url = url
-        videoView = VideoView(player: player)
-    }
+    public init(url: URL) { self.url = url }
 
     // MARK: Player
 
@@ -110,10 +113,9 @@ public final class VideoPlayer: StagePlayer {
     /// Nothing to do: the layer scales the video.
     public func setOutputPixelSize(_ size: CGSize) {}
 
+    /// Nil before `started`, which waits for the first frame; never nil after it, unless the format cannot be converted.
     public func currentFrame() -> CGImage? {
-        guard position != nil, let clip else { return nil }
-        // Just after a jump to the beginning there may be no buffer yet.
-        guard let buffer = currentBuffer ?? firstFrame else { return nil }
+        guard position != nil, let clip, let buffer = currentBuffer ?? heldFrame else { return nil }
         return clip.picture(of: buffer)
     }
 
@@ -125,10 +127,13 @@ public final class VideoPlayer: StagePlayer {
     }
 
     private nonisolated static func thumbnail(of url: URL, maxPixelSize: Int) async -> CGImage? {
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        let asset = Clip.asset(url)
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let start = try? await Clip.firstFrame(of: track) else { return nil }
+        let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: maxPixelSize, height: maxPixelSize)
-        return try? await generator.image(at: .zero).image
+        return try? await generator.image(at: start).image
     }
 
     // MARK: Preparing
@@ -152,18 +157,23 @@ public final class VideoPlayer: StagePlayer {
         }
     }
 
-    /// Queues the clip from its beginning, paused, and waits for the first frame.
+    /// Queues the clip from its first frame, paused, and waits until that frame is there.
     private func prepareItems() {
         guard let clip else { return }
         preparation = .preparing
         player.pause()
         observers = []
+        if position != nil { heldFrame = currentBuffer ?? heldFrame }
+        oldLooper = looper
         looper = nil
-        player.removeAllItems()
+        // A player used again would still call its layer ready from the last picture, and turn it black meanwhile.
+        player = AVQueuePlayer()
+        player.isMuted = isMuted
+        videoView.prepare(player)
         let item = AVPlayerItem(asset: clip.asset)
         if loops {
-            // Raises an exception for a clip without duration, which `Clip.open` has ruled out.
-            let looper = AVPlayerLooper(player: player, templateItem: item)
+            // Raises an exception for a clip without duration or a range outside it; `Clip` rules both out.
+            let looper = AVPlayerLooper(player: player, templateItem: item, timeRange: clip.loopRange)
             self.looper = looper
             observe(looper.publisher(for: \.status).filter { $0 == .failed }) { $0.playbackFailed(looper.error) }
             for item in looper.loopingPlayerItems { prepare(item) }
@@ -171,10 +181,13 @@ public final class VideoPlayer: StagePlayer {
             prepare(item)
             player.actionAtItemEnd = .pause
             player.insert(item, after: nil)
+            // Before the first frame the layer is blank and yet says that it is ready.
+            if clip.firstFrame > .zero { player.seek(to: clip.firstFrame, toleranceBefore: .zero, toleranceAfter: .zero) }
             observe(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification, object: item)) { $0.reachedEnd() }
         }
         startDeadline()
         firstFrameTask?.cancel()
+        readyAnswers = 0
         firstFrameTask = Task { [weak self] in
             // The video output has no "first frame" signal that also covers the layer, so ask.
             while !Task.isCancelled, self?.takeFirstFrame() == false {
@@ -209,8 +222,12 @@ public final class VideoPlayer: StagePlayer {
 
     /// False while there is still something to wait for.
     private func takeFirstFrame() -> Bool {
-        guard videoView.playerLayer.isReadyForDisplay, let buffer = currentBuffer else { return false }
-        firstFrame = buffer
+        guard videoView.isPreparedReady, let buffer = currentBuffer else { return false }
+        readyAnswers += 1
+        guard readyAnswers >= Self.readyAnswersNeeded else { return false }
+        videoView.showPrepared()
+        oldLooper = nil
+        heldFrame = buffer
         preparation = .ready
         deadline?.cancel()
         settlePreload()
@@ -261,10 +278,11 @@ public final class VideoPlayer: StagePlayer {
         guard !isRestarting else { return }
         isRestarting = true
         // A looper's items may not be moved in time (AVPlayerLooper.h), so a loop is set up again.
-        if loops { return prepareItems() }
+        guard !loops, let clip else { return prepareItems() }
         startDeadline()
+        player.pause() // or it would run on from the beginning before the answer is sent
         Task { [weak self, player] in
-            _ = await player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+            _ = await player.seek(to: clip.firstFrame, toleranceBefore: .zero, toleranceAfter: .zero)
             guard let self, phase == .playing else { return }
             begin()
         }
@@ -327,19 +345,35 @@ private struct Clip: Sendable {
     let duration: Double
     let size: CGSize
     let transform: CGAffineTransform
+    /// Usually zero. Later in files whose sound begins before their picture, or that were cut from a stream.
+    let firstFrame: CMTime
+    /// From the first frame to the end, so that a loop has no blank moment. Invalid: the whole clip.
+    let loopRange: CMTimeRange
+
+    /// Media outside the file is never played: it may be anywhere on this Mac, or gone when the show starts.
+    static func asset(_ url: URL) -> AVURLAsset {
+        AVURLAsset(url: url, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
+    }
 
     static func open(_ url: URL) async -> Result<Clip, PlayerError> {
         guard FileManager.default.fileExists(atPath: url.path) else { return .failure(.fileMissing) }
-        let asset = AVURLAsset(url: url)
+        let asset = asset(url)
         do {
             let (tracks, isPlayable, duration) = try await asset.load(.tracks, .isPlayable, .duration)
             guard !tracks.isEmpty else { return .failure(.unreadable) }
+            // The restrictions alone would let such a file open and then wait for frames that never come.
+            for track in tracks where try await !track.load(.isSelfContained) {
+                return .failure(.other("video is only a link to another file"))
+            }
             guard isPlayable else { return .failure(.unsupported) }
             guard duration.isNumeric, duration > .zero else { return .failure(.empty) }
             // Without an enabled video track the layer never gets a picture.
             for track in tracks where track.mediaType == .video {
                 let (isEnabled, size, transform) = try await track.load(.isEnabled, .naturalSize, .preferredTransform)
-                if isEnabled { return .success(Clip(asset: asset, duration: duration.seconds, size: size, transform: transform)) }
+                guard isEnabled else { continue }
+                let start = try await firstFrame(of: track)
+                return .success(Clip(asset: asset, duration: duration.seconds, size: size, transform: transform,
+                                     firstFrame: start, loopRange: loopRange(from: start, duration: duration)))
             }
             return .failure(.empty)
         } catch {
@@ -347,19 +381,35 @@ private struct Clip: Sendable {
         }
     }
 
+    /// When the track's picture begins. Before that its layer is blank and yet says that it is ready.
+    static func firstFrame(of track: AVAssetTrack) async throws -> CMTime {
+        let start = try await track.load(.segments).first { !$0.isEmpty }?.timeMapping.target.start
+        guard let start, start.isNumeric, start > .zero else { return .zero }
+        return start
+    }
+
+    private static func loopRange(from start: CMTime, duration: CMTime) -> CMTimeRange {
+        guard start > .zero else { return .invalid }
+        // Rounding between time scales must not push the end past the clip's: the looper would raise an exception.
+        let range = CMTimeRange(start: start, duration: duration - start - CMTime(value: 1, timescale: 10_000))
+        return range.duration > .zero && range.end <= duration ? range : .invalid
+    }
+
     /// The buffer as the audience sees it: turned by the track's transform, with square pixels.
     func picture(of buffer: CVPixelBuffer) -> CGImage? {
         var converted: CGImage?
         VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &converted)
         guard let image = converted else { return nil }
-        let shown = CGRect(origin: .zero, size: size).applying(transform)
+        let shown = CGRect(origin: .zero, size: size).applying(transform) // numbers from the file: anything is possible
         let isUpright = transform.a == 1 && transform.b == 0 && transform.c == 0 && transform.d == 1
-        let limits: ClosedRange<CGFloat> = 1...16384 // sizes come from the file; NaN is outside too
-        guard limits.contains(shown.width), limits.contains(shown.height),
-              !isUpright || CGSize(width: image.width, height: image.height) != shown.size,
-              let context = CGContext(data: nil, width: Int(shown.width.rounded()), height: Int(shown.height.rounded()),
+        guard shown.width > 0, shown.height > 0, [shown.width, shown.height, shown.minX, shown.maxY].allSatisfy(\.isFinite),
+              !isUpright || CGSize(width: image.width, height: image.height) != shown.size else { return image }
+        let scale = min(1, Self.maxStillSide / max(shown.width, shown.height))
+        guard let context = CGContext(data: nil, width: max(1, Int((shown.width * scale).rounded())),
+                                      height: max(1, Int((shown.height * scale).rounded())),
                                       bitsPerComponent: 8, bytesPerRow: 0, space: image.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return image }
+        context.scaleBy(x: scale, y: scale)
         // The transform counts from the top left, Core Graphics from the bottom left: flip, turn, flip back.
         context.translateBy(x: -shown.minX, y: shown.maxY)
         context.scaleBy(x: 1, y: -1)
@@ -369,4 +419,7 @@ private struct Clip: Sendable {
         context.draw(image, in: CGRect(origin: .zero, size: size))
         return context.makeImage()
     }
+
+    /// Drawing a still happens on the main thread, so its cost must not be up to the file.
+    private static let maxStillSide: CGFloat = 4096
 }
