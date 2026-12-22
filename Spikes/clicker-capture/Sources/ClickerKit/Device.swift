@@ -26,13 +26,17 @@ public struct Interface: Equatable, Sendable {
     public let heldByOther: Bool
     public let primary: Usage?
     public let usages: [Usage]
+    /// Collections and reports; the registry does not name the single keys here.
     public let elements: [Usage]
+    /// A digest of the report descriptor, which says what keys there are. Nil: it could not be read.
+    public let descriptor: String?
     /// Shown to the owner, never used in a decision.
     public let name: String?
 
     public init(
         registryID: UInt64, vendor: Int?, product: Int?, location: Int?, transport: String?, builtIn: Bool,
-        heldByOther: Bool, primary: Usage?, usages: [Usage], elements: [Usage], name: String? = nil
+        heldByOther: Bool, primary: Usage?, usages: [Usage], elements: [Usage], descriptor: String?,
+        name: String? = nil
     ) {
         self.registryID = registryID
         self.vendor = vendor
@@ -44,6 +48,7 @@ public struct Interface: Equatable, Sendable {
         self.primary = primary
         self.usages = usages
         self.elements = elements
+        self.descriptor = descriptor
         self.name = name
     }
 
@@ -58,12 +63,30 @@ private func isPointerUsage(_ usage: Usage?) -> Bool {
 /// How an interface describes itself. It survives a replug: no registry id, no location.
 public struct InterfaceShape: Hashable, Codable, Sendable {
     public let primary: Usage?
-    public let usages, elements: Set<Usage>
+    public let usages: Set<Usage>
+    public let descriptor: String?
 
     public init(of interface: Interface) {
         primary = interface.primary
         usages = Set(interface.usages)
-        elements = Set(interface.elements)
+        descriptor = interface.descriptor
+    }
+
+    private enum CodingKeys: String, CodingKey { case primary, usages, descriptor }
+
+    /// `descriptor` has to be there, if only as null: a shape stored before it existed must be learned again.
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        primary = try values.decodeIfPresent(Usage.self, forKey: .primary)
+        usages = try values.decode(Set<Usage>.self, forKey: .usages)
+        descriptor = try values.decode(String?.self, forKey: .descriptor)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encodeIfPresent(primary, forKey: .primary)
+        try values.encode(usages, forKey: .usages)
+        try values.encode(descriptor, forKey: .descriptor)
     }
 
     var isPointer: Bool { isPointerUsage(primary) }
