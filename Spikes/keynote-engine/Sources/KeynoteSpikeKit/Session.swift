@@ -21,7 +21,8 @@ public struct Timings: Sendable {
     /// A burst has settled when the position did not change for this long.
     public var settle: Duration = .seconds(1)
     public var settleLimit: Duration = .seconds(10)
-    /// `end-test` keeps sampling this long after the first sign of the end, to catch the others.
+    /// How long one sign of the end of a show may trail another: `end-test` keeps sampling this long
+    /// after the first, and `next` watches this long after the slide number moved.
     public var afterEnd: Duration = .seconds(1)
     public var watchPoll: Duration = .milliseconds(100)
 
@@ -102,6 +103,10 @@ struct Halt: Error {
 
 extension AEFailure {
     var isPermission: Bool { kind == .needsConsent || kind == .notPermitted }
+
+    /// What a note says about a failure. Notes reach the pasted results table, and the app's own text
+    /// may name a deck; that text stays on the terminal and in the run log's `failure` field.
+    var tableNote: String { "error \(code), \(kind.rawValue)" }
 
     /// A timeout or a vanished app says nothing final about the capability; an error from the app does.
     var verdict: Verdict { kind == .other ? .no : .ask }
@@ -211,14 +216,20 @@ final class Session {
         return slides
     }
 
-    /// Refuses only when Keynote says that nothing is playing; an unreadable `playing` is not an answer.
-    func requireShow() throws {
-        switch try send(Keynote.playing).result {
-        case .success(.bool(false)):
+    /// A show is running when `playing` reads true or a window covers a whole display: `playing` is
+    /// deprecated and may read false during a real show. Refuses when neither holds, and prints and
+    /// logs which one it was. True when `playing` read true.
+    @discardableResult
+    func requireShow(_ command: String) throws -> Bool {
+        var playing = false
+        if case .success(.bool(true)) = try send(Keynote.playing).result { playing = true }
+        guard playing || !coveringWindows().isEmpty else {
             throw Halt(message: "No slideshow is playing. Run `keynote-spike start` first.")
-        case .success(.bool(true)): break
-        default: say("Warning: `playing` cannot be read; assuming a show is running.")
         }
+        let signal = playing ? "playing" : "window covering a display"
+        say("show seen by: \(signal)")
+        record("show seen: \(command)", row: nil, details: ["show seen by": signal])
+        return playing
     }
 
     // MARK: Windows and focus
@@ -229,6 +240,16 @@ final class Session {
 
     func newWindows(since ids: Set<Int>) -> [WindowInfo] {
         windows().filter { !ids.contains($0.id) }
+    }
+
+    /// The windows that cover a whole display, as a slideshow does.
+    func coveringWindows() -> [WindowInfo] {
+        let displays = env.displays()
+        return windows().filter { window in displays.contains { window.bounds.contains($0.bounds) } }
+    }
+
+    func largest(_ windows: [WindowInfo]) -> WindowInfo? {
+        windows.max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
     }
 
     func describe(_ window: WindowInfo) -> String {
