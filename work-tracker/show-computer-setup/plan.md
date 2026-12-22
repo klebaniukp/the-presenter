@@ -1,4 +1,4 @@
-Status: planning (2026-12-22)
+Status: built and reviewed; first real install run waits for the owner (2026-12-22)
 
 # Show-computer setup: fonts present before the show
 
