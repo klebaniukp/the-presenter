@@ -100,6 +100,14 @@ struct AssetWriter: Sendable {
             }
             files = listed
         }
+        // Before the slides, so that a deck whose time runs out still has the warning.
+        var active = PDFActiveContent()
+        if job.kind == .pdf {
+            let content = job.content
+            active = try await offMain { [limits] probe in
+                PDFActiveContent.scan(content, pages: pages, limits: limits, probe: probe)
+            } ?? PDFActiveContent(isComplete: false)
+        }
         var writesSafe = job.kind == .pdf && count <= limits.slides && folders.create(.safe)
         var writesThumbnails = folders.create(.thumbnails)
         var thumbnails = 0
@@ -175,7 +183,9 @@ struct AssetWriter: Sendable {
         var issues = check.issues(kind: job.kind, pdfNotes: job.pdfNotes, total: count, limits: limits)
         if let stopped { issues.append(stopped) }
         if job.kind == .pdf, safe == .none { issues.append(PageCheck.assetsMissing) }
-        return outcome(issues, isComplete: stopped == nil && check.slides.count == count, slideCount: count,
+        issues += active.issues
+        let isComplete = stopped == nil && check.slides.count == count && active.isComplete
+        return outcome(issues, isComplete: isComplete, slideCount: count,
                        safe: safe, safeSlideCount: safeSlides, thumbnailCount: thumbnails)
     }
 
