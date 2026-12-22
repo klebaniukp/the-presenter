@@ -1,6 +1,6 @@
 # Spec: spike S1, clicker capture
 
-Status: ready for the static stage (2026-12-22). No source changed; no device opened, seized or tapped, no permission requested.
+Status: U1 built, spec revised (2026-12-22). U1 needs a fix round (C1 to C16, see below) before U2 starts. No device opened, seized or tapped, no permission requested.
 
 Labels: **header** = read in the installed macOS 27 SDK; **source** = read in Apple's published IOHIDFamily / IOKitUser / xnu code, `main` on 2026-12-22 (the admin rule is also in tags 2238.100.59 and 2238.120.5; which version macOS 26.7 runs is not known); **probe** = small program or read-only command run on macOS 26.7; **Apple** = Apple page fetched 2026-12-22; **reasoned** = inferred; **live** = only the live stage can tell.
 
@@ -21,6 +21,29 @@ Not yet seen on a real device. It would mean that M3 needs one of three routes, 
 | **C. Key mapping per device** (`hidutil`, `UserKeyMapping`) plus listening | Input Monitoring. "No special privileges are required to use key remapping" (**Apple**, TN2450) | Turns Page Down into, say, F20, which apps ignore | Outlives the process; whether listening still sees the original key is **live** |
 
 This does not block the static stage. The orchestrator should flag it for `docs/discovery/00-summary-mac-path-takeaways.md`, as CLAUDE.md asks.
+
+## Changes after U1 (2026-12-22)
+
+Answers to `agents/U1-report.md`; the point's number is in brackets. Each changed place carries its tag. "Kit" is `Sources/ClickerKit/`. Everything marked U1 is one fix round, done **before U2 starts**.
+
+| Tag | Change | Sections | Code and tests |
+|---|---|---|---|
+| C1 (1) | The profile records **which interface** sent each press, by its shape. `seize` opens exactly those, all or none. New refusals `interfaceMissing`, `interfaceUnclear`; `pointerOnly` is exact | Safety 1 and 4, Contracts, Learning | U1: `Device`, `Learning`, `Guard`, `Reacquire`; `GroupTests`, `LearningTests`, `GuardTests`, `ReacquireTests` |
+| C2 (2) | Hold presses are their own argument. A hold chord that is another button's keeps that button's action (U1's reading, confirmed) | Contracts, Learning | U1: `Learning`; `LearningTests` |
+| C3 (3) | `alias` is a required argument of `learn`, without a default | Contracts | U1: `Learning`; `LearningTests` |
+| C4 (4) | Row 0 routes and the unlock list. `--exit` replaces `--stuck`; exits under seize are proven per `user` and `root`, now also Control-C and hang-up, because `sudo` stands in between | Tool, Safety 5 and 6, Rows, Run sheet | U1: `Arguments`, `ResultsTable`, new `Unlock.swift`; `ArgumentTests`, `VerdictTests`, new `UnlockTests`. U2, U3: asking it before every open |
+| C5 (5) | `fired` confirmed. A pass also needs our client **seen at the start**, otherwise "gone" proves nothing | Evidence for row 0, Contracts | U1: `Record` (keys), new `ExitResult.swift`, new `ExitResultTests`. U2: the check in `note 0` |
+| C6 (6) | Two identical devices without a location: acceptable. With C1 they give `interfaceUnclear` | Safety 1, Edge cases | U1: `GuardTests`, `GroupTests` |
+| C7 (7) | A seize needs a proof from a **physical** keyboard, and is refused while another program holds any interface of the clicker's group | Safety 1 and 2, Edge cases, Run sheet | U1: `Device` (`heldByOther`), `Guard`; `Fakes`, `GuardTests`. U2: filling `heldByOther` from the registry |
+| C8 (8) | `listen --mapped`; the tool reads the mapping back itself and refuses if flag and reality differ | Tool, Rows, Run sheet | U1: `Arguments`; `ArgumentTests`. U2: the reading |
+| C9 (9) | U1's reacquire types confirmed, with a typed confirmation. The guard is asked, on a fresh registry reading, before every open and every retry | Contracts, Reacquire | U1: `Reacquire`; `ReacquireTests`. U2: the caller's duties |
+| C10 (10) | Verdict readings confirmed, except row 4 without a witness: caveat, not `works` | Rows | U1: `Verdict`; `VerdictTests` |
+| C11 (11) | No blank condition cells: rows 4 to 9 always show their routes. An empty table has 34 lines | Rows | U1: `ResultsTable`, `FINDINGS.md`; `VerdictTests` |
+| C12 | Row 4: a silent witness also has to prove that it works **in this process** | Rows (witness) | U1: `Record` (keys), `Verdict`; `VerdictTests`. U3: the counting |
+| C13 | Row 10 claimed that the tool sees which keyboard events were swallowed. It cannot; it compares totals | Rows | U3 |
+| C14 | Decision rule: "row 3 passes as `user`" alone did not support "the plan stands". Every route now needs all its rows, for every clicker | Decision rule | U1: `FINDINGS.md` |
+| C15 | A line with only unmeasured runs shows why | Rows | U1: `Verdict` (`Evidence.remarks`); `VerdictTests` |
+| C16 | Reading `runs/<alias>.json` as root: no symlink, regular file, at most 64 KB; a file without interfaces means "learn again" | Safety 8 | U1: `Learning`; `LearningTests` (decoding). U2: opening the file |
 
 ## Goal and non-goals
 
@@ -89,10 +112,10 @@ FINDINGS.md   .gitignore (runs/)
 | `access [--ask]` | Prints Input Monitoring state; `--ask` requests it | No, `--ask` prompts |
 | `learn <alias>` | Keyboard proof, then Next ×3, Previous ×3, Black ×3 (`skip` allowed), then optionally hold Next for 2 s. Writes `runs/<alias>.json` | Shared |
 | `exits <alias> --exit time\|control-c\|terminate\|hangup\|stuck\|crash` | Proves an exit while the clicker is open **shared** | Shared |
-| `listen <alias>` | Prints actions; control run for the witness | Shared |
-| `seize <alias> [--stuck]` | Seizes, prints actions, re-seizes after a reconnect | **Exclusive** |
-| `tap <alias> [--swallow]` | Listen-only tap; with `--swallow`, the fallback | Shared, plus tap |
-| `note <row> [--run id] yes\|no [--pressed N] ["text"]` | The owner's answer for one run; for rows 0 and 3 also checks from outside that the run's client or tap is gone | No |
+| `listen <alias> [--mapped]` | Prints actions; control run for the witness. `--mapped`: row 11 **[C8]** | Shared |
+| `seize <alias> [--exit time\|stuck\|control-c\|hangup]` | Seizes, prints actions, re-seizes after a reconnect. With `--exit`: proves that exit under seize, row 0 only **[C4]** | **Exclusive** |
+| `tap <alias> [--swallow [--exit time\|stuck]]` | Listen-only tap; with `--swallow`, the fallback **[C4]** | Shared, plus tap |
+| `note <row> [--run id] yes\|no [--pressed N] ["text"]` | The owner's answer for one run; for row 0 also checks from outside that the run's process, client and tap are gone **[C5]** | No |
 | `table` | Results table | No |
 
 `latency` is not a command: every `listen`, `seize` and `tap` run records it. Common options: `--seconds N`, `--env none|options|karabiner` (default `none`; a label for the condition, checked by the owner). Aliases are `C1`, `C2`….
@@ -100,28 +123,46 @@ Exit codes: 0 done, 1 failed, 2 usage or refused, 3 permission missing. Without 
 
 ### Safety: the tool cannot take the keyboard away
 
-**1. Guard** (`mayCapture`, pure, checked before **every** seize or swallowing tap, including each re-seize). A *group* is all interfaces with the same vendor, product, transport and location: one physical thing. Product names are shown but never used. Refuse if:
+**1. Guard** (`mayCapture`, pure, checked before **every** seize or swallowing tap, including each re-seize). The registry is read again for each check. A *group* is all interfaces with the same vendor, product, transport and location: one physical thing. Product names are shown but never used. Refuse if:
 
 | Refusal | Rule |
 |---|---|
 | `builtIn` | Any interface of the group has `Built-In` set |
 | `transport` | Not USB, Bluetooth or BluetoothLowEnergy (compare without spaces or case). Covers FIFO, SPI, Virtual (Karabiner's device), missing |
 | `touchpad` | Any interface has usage Digitizer/TouchPad (0x0D/0x05) |
-| `pointerOnly` | The learned presses came from an interface with primary usage Mouse or Pointer, or from the Button page |
-| `noKeyboardProof` | No proven keyboard in this run |
+| `pointerOnly` | **[C1]** An interface that sent a learned press has primary usage Mouse or Pointer, or a learned chord is on the Button page |
+| `noKeyboardProof` | No proven keyboard in this run, or it is no longer present |
+| `virtualKeyboard` | **[C7]** The proven keyboard is not physical: neither `Built-In` nor on USB, Bluetooth or BluetoothLowEnergy |
 | `isYourKeyboard` | The proven keyboard is in this group. **This is the shared-dongle rule** (Unifying, Bolt): one receiver, one group |
-| `notConfirmed` | The clicker was not pressed in this run, or the press came from another group |
+| `heldByOther` | **[C7]** Another process has an exclusive open on any interface of the group |
+| `notConfirmed` | The clicker was not pressed in this run, or the press came from an interface that sent no learned press |
+| `interfaceMissing` | **[C1]** An interface that sent a learned press is not there |
+| `interfaceUnclear` | **[C1]** Two interfaces of the group have the shape of one that sent a learned press |
 | `ambiguous` | More than one group matches the learned profile |
 
-**2. Keyboard proof.** Every `learn`, `exits`, `listen`, `seize` and `tap` starts with: "Type `go` and press Return on the keyboard you will keep." The tool has all keyboards open **shared** and records which **group** sent G, O, Return, never any other key. Exactly one group must match. This replaces counting keyboards, which the mouse above would fool. Then: "Press Next on the clicker once" (`notConfirmed`). Then everything except the clicker and the proven keyboard is closed.
+**[C6]** Two identical devices without a location fall into one group. That is acceptable: `ambiguous` cannot fire, but each shape is then there twice, so `interfaceUnclear` does. The proven keyboard stays protected because it can only be in the merged group (`isYourKeyboard`) or in another one, which is never opened exclusively.
+
+**[C7] Why two rules for Karabiner.** Karabiner holds the physical keyboards and types through a virtual one, so the proof names the virtual one and says nothing about a keyboard behind the clicker's receiver. `virtualKeyboard` stops every seize in that state. It relies on the transport the virtual device states, which another program chooses, so `heldByOther` checks the point itself: if a keyboard on the receiver types only through a virtual device, somebody holds the receiver. The marker is an `IOHIDLibUserClient` of another process with `ClientOptions` bit 0 set; an open client whose options cannot be read counts as held. A holder that uses no such client is not seen here, but then the kernel answers `exclusiveAccess` and does not give us the seize (source).
+
+**2. Keyboard proof.** Every `learn`, `exits`, `listen`, `seize` and `tap` starts with: "Type `go` and press Return on the keyboard you will keep." The tool has all keyboards open **shared** and records which **group** sent G, O, Return, never any other key. Exactly one group must match. **[C7]** `learn`, `seize` and `tap --swallow` need a physical keyboard; `exits`, `listen` and the listen-only `tap` open shared only and accept a virtual one. This replaces counting keyboards, which the mouse above would fool. Then: "Press Next on the clicker once" (`notConfirmed`). Then everything except the clicker and the proven keyboard is closed.
 
 **3. The proven keyboard is watched.** If it disappears, everything is released at once (`keyboardLost`).
 
-**4. Smallest scope.** Only `IOHIDDeviceOpen` on single devices; `IOHIDManagerOpen` is never called. Only interfaces that sent a learned press are seized; other interfaces of the clicker are listed as "not captured". A shared open never carries the seize option.
+**4. Smallest scope.** Only `IOHIDDeviceOpen` on single devices; `IOHIDManagerOpen` is never called. **[C1]** Only interfaces that sent a learned or hold press are seized, **all of them or none**: if one open fails, the others are closed. The clicker's other interfaces are listed as "not captured"; that an interface *declares* a learned usage is not a reason to seize it. A shared open never carries the seize option.
 
-**5. Time limit.** Default 60 s, allowed 5–300 s, no way to turn it off. The larger of wall clock and steady clock counts. A seize or `--swallow` is limited to **10 s** until row 0 is proven (next point). Seconds left are printed every 10 s.
+**5. Time limit.** Default 60 s, allowed 5–300 s, no way to turn it off. The larger of wall clock and steady clock counts. A seize or `--swallow` is limited to **10 s** until its own exits are proven (next point); a longer `--seconds` is then refused, not shortened. Seconds left are printed every 10 s.
 
-**6. Prove the exits first.** `seize` and `tap --swallow` refuse until all six `shared` lines of row 0 pass. The next lines, `seized/time` and `seized/stuck`, run at 10 s and unlock longer runs. The `tap` lines `tap/time` and `tap/stuck` do the same for `--swallow`.
+**6. Prove the exits first [C4].** Pure function `locked`, asked before the first open. "Proven" means the line's verdict is `works` or `works with caveat`; if a later run fails, the lock is back.
+
+| To run | These lines of row 0 must be proven |
+|---|---|
+| `learn`, `exits`, `listen`, `tap` without `--swallow` | None: shared opens only |
+| `seize`, `tap --swallow`, up to 10 s, with or without `--exit` | All six `shared/…`: `time`, `control-c`, `terminate`, `hangup`, `stuck`, `crash`. Each with any clicker, transport and env, and with no such line on `doesn't`: they prove the tool's own exit code |
+| `seize` over 10 s as the user | The above, and `seized-user/` `time`, `stuck`, `control-c`, `hangup` for **this** clicker, transport and env |
+| `seize` over 10 s as root | The above six, and `seized-root/` `time`, `stuck`, `control-c`, `hangup` for this clicker, transport and env. `seized-user` lines do not count: with `sudo` the signals take another way |
+| `tap --swallow` over 10 s | The above six, and `tap/time`, `tap/stuck` for this clicker, transport and env |
+
+`--exit` runs are always limited to 10 s. After a change to the exit code, start with an empty `runs/`.
 
 **7. Exits.**
 
@@ -134,7 +175,7 @@ Exit codes: 0 done, 1 failed, 2 usage or refused, 3 permission missing. Without 
 
 The last resort is always process death; the kernel then releases the seize. The mouse is never captured, so the Terminal window can always be closed.
 
-**8. Root.** Only `seize` may run under `sudo`; every other command refuses as root. The guard is the same: as root the system would also allow seizing the owner's keyboard. Log files are given back to the owner (`fchown` to `SUDO_UID`, opened with `O_NOFOLLOW`).
+**8. Root.** Only `seize` may run under `sudo`; every other command refuses as root. The guard is the same: as root the system would also allow seizing the owner's keyboard. Log files are given back to the owner (`fchown` to `SUDO_UID`, opened with `O_NOFOLLOW`). **[C16]** The profile is read the same way: no symlink, a regular file, at most 64 KB. It is input, not permission: the guard decides anew.
 
 **9. Tap rules.** `tap` is listen-only by default. With `--swallow` an event is discarded only if **all** hold: key down or up; its key code belongs to a learned usage; no modifier beyond the learned ones; and an unused press or release of that usage from the clicker arrived within 50 ms of the event's timestamp. If the HID report has not come yet, the callback waits up to 20 ms, then **lets the event through**. In doubt it always passes on. When the system disables the tap, the tool never re-enables it: it logs the reason and ends.
 
@@ -144,9 +185,11 @@ The last resort is always process death; the kernel then releases the seize. The
 public struct Usage: Hashable, Codable, Sendable { public let page, id: UInt32 }
 public struct Interface: Equatable, Sendable {
   public let registryID: UInt64; public let vendor, product, location: Int?; public let transport: String?
-  public let builtIn: Bool; public let primary: Usage?; public let usages: [Usage]; public let elements: [Usage]; public let name: String? }
+  public let builtIn, heldByOther: Bool; public let primary: Usage?; public let usages: [Usage]; public let elements: [Usage]; public let name: String? }
 public struct GroupKey: Hashable, Codable, Sendable { public let vendor, product, location: Int?; public let transport: String? }
 public func groups(_ all: [Interface]) -> [GroupKey: [Interface]]
+public struct InterfaceShape: Hashable, Codable, Sendable {                 // [C1] survives a replug; no registry id, no location
+  public let primary: Usage?; public let usages, elements: Set<Usage>; public init(of: Interface) }
 
 public struct KeyEvent: Equatable, Sendable { public let interface: UInt64; public let usage: Usage; public let value: Int; public let ticks: UInt64 }
 public enum Edge: String, Codable, Sendable { case down, up }
@@ -155,21 +198,29 @@ public struct Chord: Hashable, Codable, Sendable { public let usage: Usage; publ
 
 public enum Action: String, Codable, Sendable { case next, previous, black, other }
 public struct Profile: Codable, Sendable { public let alias: String; public let vendor, product: Int?; public let transport: String?
-  public let mapping: [Chord: Action]; public let holdNext: [Chord] }
+  public let mapping: [Chord: Action]; public let holdNext: [Chord]
+  public let senders: Set<InterfaceShape> }                                 // [C1] every interface that sent a press; never empty
+public struct Press: Equatable, Sendable { public let interface: UInt64; public let chord: Chord }   // [C1] a key down
 public enum LearnProblem: Error, Equatable { case nothingPressed, twoDevices, sameKey(Action, Action), refused(Refusal) }
-public func learn(_ presses: [Action: [(GroupKey, Chord)]], proof: GroupKey, all: [Interface]) throws(LearnProblem) -> Profile
+public func learn(_ presses: [Action: [Press]], hold: [Press], proof: GroupKey, all: [Interface], alias: String) throws(LearnProblem) -> Profile   // [C1-C3]
 public func suggestion(for: Chord) -> Action?
 
 public func keyboardProof(_ typed: [(GroupKey, Usage)]) -> GroupKey?       // nil unless exactly one group typed G, O, Return
-public func mayCapture(profile: Profile, all: [Interface], proof: GroupKey?, confirmedBy: UInt64?) throws(Refusal) -> [Interface]
+public enum Confirmation: Equatable, Sendable { case pressed(by: UInt64), returned(InterfaceShape) }   // [C9] `returned` only from reacquire
+public func mayCapture(profile: Profile, all: [Interface], proof: GroupKey?, confirmed: Confirmation?) throws(Refusal) -> [Interface]
+public func locked(_ command: Command, asRoot: Bool, clicker: String, transport: String, records: [Record]) -> [String]   // [C4] unproven routes; empty = go
+public func exitResult(expected: Exit, fired: Exit?, endedOtherwise: Bool, seenAtStart: Bool, stillThere: Bool) -> Bool?   // [C5]
 public struct TapMatcher { public mutating func hid(_: Chord, _: Edge, at: Double); public mutating func event(keyCode: Int, _: Edge, modifiers: Set<UInt32>, at: Double) -> TapDecision }
 public enum TapDecision: Equatable, Sendable { case swallow, pass, wait }   // wait → after 20 ms: pass
-public func reacquire(_: Reacquire, _: Arrival) -> ReacquireStep            // state machine, below
+public enum Reacquire: Equatable, Sendable { case held, lost(failures: Int), found(failures: Int), notReseized }   // [C9]
+public enum Arrival: Sendable { case removed, arrived(profile: Profile, all: [Interface], proof: GroupKey?, confirmed: InterfaceShape), opened, openFailed }
+public struct ReacquireStep: Equatable, Sendable { public let state: Reacquire; public let open: [Interface]; public let retryAfterMs: Int?; public let refusal: Refusal? }
+public func reacquire(_: Reacquire, _: Arrival) -> ReacquireStep
 public struct Condition: Hashable, Codable, Sendable { public let clicker, transport, route, env: String }   // "C1/USB/root/none"
 public func verdict(row: String, condition: Condition, records: [Record]) -> Verdict     // as in S4
 ```
 
-JSON: `mapping` is stored as an array of pairs. `Record` as in S4: one JSON line with time, row, run id, condition, `Bool?` tool result, `Bool?` owner result, numbers, note. Never logged: serial number, `PhysicalDeviceUniqueID`, Bluetooth address, or any key that is not from the clicker. The tool does not read the first three at all.
+JSON: `mapping` is stored as an array of pairs. `Record` as in S4: one JSON line with time, row, run id, condition, `Bool?` tool result, `Bool?` owner result, `Exit?` fired **[C5]**, numbers, note. Never logged: serial number, `PhysicalDeviceUniqueID`, Bluetooth address, or any key that is not from the clicker. The tool does not read the first three at all.
 
 **Raw values to actions**
 - Non-zero value = down, zero = up. A second down without an up is a repeat: counted, no action. Actions fire on **down**.
@@ -183,52 +234,91 @@ JSON: `mapping` is stored as an array of pairs. `Record` as in S4: one JSON line
 
 - Key codes for the tap: PageUp 74, PageDown 79, Left 7B, Right 7C, Down 7D, Up 7E, B 0B, Period 2F, F5 60, Escape 35, Tab 30, Space 31, Return 24 (all hex, header). Consumer usages have none, so the fallback cannot swallow media keys: `tap` says so and the row is `doesn't`.
 
-**Learning.** Three presses per button from one group. A button that alternates (F5, then Escape) gets all its chords. The same chord on two buttons is an error that names both. The proven keyboard's presses are ignored. If "hold" sends a chord that is not Next's, it is stored in `holdNext` and mapped to `other`.
+**Learning.** Three presses per button from one group. A button that alternates (F5, then Escape) gets all its chords. The same chord on two buttons is an error that names both. The proven keyboard's presses are ignored.
+- **[C1]** Each press carries the registry id of the interface that sent it. `learn` looks it up in `all` and stores its shape: primary usage, set of top-level usages, set of element usages. Vendor, product and transport are in the profile; the location is not, because another port changes it. A press from an id that is not in `all` is `refused(.interfaceMissing)`; two interfaces of the group with that shape are `refused(.interfaceUnclear)`. That a device describes itself the same way after a reconnect is reasoned; if not, the answer is `interfaceMissing`, never a wrong seize.
+- **[C2]** `hold` holds the downs sent while Next is held. Next's own chords are dropped. Any other chord goes into `holdNext`. If it is also Previous's or Black's it **keeps that button's action**, since the two cannot be told apart, and the row 2 record's note says so; otherwise it maps to `other`. Interfaces that sent hold presses are senders too, or their keys would reach other apps.
 
-**Reacquire.** `held → lost` (device removed) `→ found` (one matching group arrives; the guard runs again, with the new registry id) `→ held`. The proof stays valid while the proven keyboard is present; the first confirming press is not repeated, because vendor, product, transport and learned chords must match and `ambiguous` still refuses. Open is tried up to 5 times, 200 ms apart, then "not re-seized". The time limit runs on.
+**Reacquire [C9].** `held → lost` (a captured interface removed; the caller closes the others) `→ found` (the guard passed; opening) `→ held`. A failed open goes back to `lost` and is tried again after 200 ms; the fifth failure is `notReseized`, which is final for the run. A guard refusal stays in `lost` and waits for the next arrival, so a clicker whose second interface comes later is `interfaceMissing` first and opened when complete. The time limit runs on.
+
+The guard is asked inside `reacquire` for **every** `arrived`, retries included, and `open` is filled only then. The caller must: read the registry anew for each `arrived`; open only the interfaces of the step; report `opened` only if all opened, otherwise close them all and report `openFailed`; close at once anything that finishes opening in another state than `found`. The proof stays valid while the proven keyboard is present. The press is not repeated: `returned` carries the shape of the interface that was pressed, which must be one of the senders. For the first seize the session itself checks that the press was a chord of Next.
 
 **Queues.** Opened devices use one serial dispatch queue (`IOHIDDeviceSetDispatchQueue`, activate; on release `IOHIDDeviceClose`, cancel, and drop the reference only in the cancel handler, as the header demands). The tap has its own thread and run loop. Discovery uses an independent `IOHIDManager` that is never opened.
 
 ### Rows, evidence, verdict
 
-One table line per row **and condition**. Conditions are `clicker/transport/route/env`, with route `user`, `root`, `tap`, `mapping` or `shared`. The rules of S4 apply: the latest run **with a tool result** counts; an unmeasured run never replaces a result; older opposite results are mentioned; a result under one condition never changes another line; the owner's note belongs to one run.
+One table line per row **and condition**. Conditions are `clicker/transport/route/env`, with route `user`, `root`, `tap`, `mapping` or `shared`, and in row 0 the routes below. The rules of S4 apply: the latest run **with a tool result** counts; an unmeasured run never replaces a result; older opposite results are mentioned; a result under one condition never changes another line; the owner's note belongs to one run.
+
+**[C4, C11] Lines always shown, `not run` until measured** (34 in an empty table, no blank condition):
+
+| Row | Routes |
+|---|---|
+| 0 | `shared/` with the six exits; `seized-user/` and `seized-root/` with `time`, `stuck`, `control-c`, `hangup`; `tap/time`, `tap/stuck` |
+| 1, 2, 8 | `shared` |
+| 3, 4, 5, 6, 9 | `user`, `root` |
+| 7 | `shared`, `user`, `root` |
+| 10 | `tap` |
+| 11 | `mapping` |
+
+**[C15]** A line with only unmeasured runs stays `not run`, and its note says "last run gave no result: …" with that run's note, for example `heldByOther`.
+
+**Evidence for row 0 [C5].** At the start the run looks up its own client under the device (for `seized-…` with option bit 0, after a successful open; for `tap/…` its tap in the tap list) and logs `seenAtStart`. Before releasing, the exit that runs logs `fired`; `crash` logs it just before the deliberate abort, `stuck` is logged by the watchdog. These records have no tool result. `note 0`, a new process, then checks that the process is gone and no client or tap of its pid (part of the run id) is left, and writes the tool result, followed by the owner's answer:
+- not measured, if our client was not seen at the start, or the run ended for another reason, such as a lost keyboard;
+- true, if the exit that fired is the named one and nothing is left;
+- false otherwise, also if no exit was logged at all.
 
 | Row | Question | Tool measures | Owner judges |
 |---|---|---|---|
-| 0 | Exits (six `shared`; `seized/time`, `seized/stuck`; `tap/time`, `tap/stuck`) | The named exit fired; from a new process, no client of that pid under the device (tap: not in `CGGetEventTapList`) | It ended when it should; the clicker works in TextEdit again |
+| 0 | Exits, one line each | The named exit fired; from a new process, nothing of ours is left (above) | It ended when it should; the clicker works in TextEdit again |
 | 1 | Identity | Vendor, product, transport, interfaces, usages | It is this clicker, on this connection |
 | 2 | Learn | Profile without error | Buttons named correctly |
-| 3 | Seize | Open result and code, **for `user` and for `root`**; client with option 1 visible in the registry | – (tool only) |
-| 4 | Other apps get nothing | ≥ 10 presses by HID, 0 seen by the witness | Nothing moved in TextEdit or Finder |
+| 3 | Seize | Open result and code, **for `user` and for `root`**; our client visible with option bit 0, open and not marked as seized by another | – (tool only). A guard refusal is not a result |
+| 4 | Other apps get nothing | ≥ 10 presses by HID, 0 seen by a witness that works (below) | Nothing moved in TextEdit or Finder |
 | 5 | Laptop keyboard unaffected | Key downs from the proven keyboard during the run > 0 (a count only) | The typed sentence is complete |
-| 6 | Actions correct | Counted actions; equals `--pressed N` | Each press gave the right action, once |
-| 7 | Latency | Median, p95, maximum of callback − timestamp; interval between double fires under 250 ms | – (tool only): `works` if p95 ≤ 20 ms and at least 30 presses (question 5) |
+| 6 | Actions correct | Counted actions; equals `--pressed N`. **[C10]** Without `--pressed`: `look at the screen` | Each press gave the right action, once |
+| 7 | Latency | Median, p95, maximum of callback − timestamp; interval between double fires under 250 ms | – (tool only): `works` if p95 ≤ 20 ms. **[C10]** Under 30 presses: not measured (question 5) |
 | 8 | Sleep and wake | Whether the device left the registry; presses counted after the pause | First press after waking counted? `--pressed N` gives the lost ones |
-| 9 | Drop and reconnect | Arrival → held, in ms. Pass ≤ 2 s (M3's target) | First press after reconnecting stayed out of TextEdit |
-| 10 | Tap fallback | Clicker presses seen by HID, swallowed, let through; keyboard events swallowed must be 0; system disables | Same keys typed on the laptop while clicking still arrive |
-| 11 | Key mapping (manual, question 3) | `listen` still sees the original usage | Nothing happened in TextEdit, Finder, Keynote |
+| 9 | Drop and reconnect | Arrival → held, in ms, the slowest if there are several. Pass ≤ 2 s (M3's target). **[C10]** Never came back: not measured. Came back but not re-seized: false, without a time | First press after reconnecting stayed out of TextEdit |
+| 10 | Tap fallback | **[C13]** Totals for the learned keys: swallowed = the clicker's downs by HID; let through = the proven keyboard's downs by HID; no disable by the system. An event does not name its device, so a swapped pair would not be noticed | Same keys typed on the laptop while clicking still arrive |
+| 11 | Key mapping (manual, question 3) | **[C8]** The mapping was set at start and end; `listen` still saw ≥ 5 presses with the learned usage | Nothing happened in TextEdit, Finder, Keynote |
 
 Verdicts: `works` = tool true and owner yes; `works with caveat` = the same, with text or uncaptured interfaces; `doesn't` = either negative; `look at the screen` = no answer yet; `not run`. Rows 3 and 7 need no owner.
 
-**Witness.** `seize` and `listen` also run a listen-only session tap that counts events with learned key codes. Zero means nothing unless the witness can see the clicker at all, so row 4 needs an earlier `listen` run of the same clicker, transport and env whose witness count was above 0; otherwise "not measured". It runs in the owner's own process; under `sudo` its permission is live, and the owner's answer then decides with the note "no witness". For media keys there is no witness either.
+**[C10]** In row 4, a run **without any witness** (no permission, media keys) rests on the owner alone: with `yes` it is `works with caveat`, note "no witness", never `works`.
 
-**Decision rule for FINDINGS.** Route **A** is chosen if rows 3 (`root`), 4, 5, 6 and 9 pass for every clicker bought and the owner accepts a privileged helper. If row 3 passes as `user` for every clicker, the original plan stands without a helper. Otherwise **C** if row 11 passes, otherwise **B** if row 10 passes. If none: not decided, name the missing lines. Clickers that fail under every route go on a "not supported" list.
+**Witness [C12].** `seize` and `listen` also run a listen-only session tap. It counts events with learned key codes (`witness`) and all key downs (`witnessAll`); only counts are kept. Zero learned events mean something only if **both** hold, otherwise row 4 is not measured:
+1. It can see this clicker: an earlier `listen` run of the same clicker, transport and env had `witness` > 0.
+2. It works in **this** process: `witnessAll` > 0 in the same run, from the sentence the owner types for row 5. A witness under `sudo` may be blind although the one in the control run was not.
+
+The sentence must not contain learned keys: the owner types `asdf asdf` without the space if Space was learned. If the proven keyboard sent a learned key during the run, row 4 is not measured. For media keys there is no witness.
+
+**Key mapping [C8].** Every `listen` reads the mapping of the clicker's vendor and product with `hidutil property --matching … --get UserKeyMapping` (read-only, no permission: probe), at start and end. With `--mapped`, no mapping means refused (exit 2). Without it, an existing mapping means refused, "undo it first": otherwise it would spoil the control run. A `--mapped` run writes row 11 only, route `mapping`.
+
+**Decision rule for FINDINGS.** **[C14]** A route is usable if **all** its rows pass **for every clicker bought** (env `none`), taking the first that fits:
+
+| Order | Route | Rows |
+|---|---|---|
+| 1 | The original plan: seize without a helper | 3, 4, 5, 6, 9 as `user` |
+| 2 | A: seize as root | 3, 4, 5, 6, 9 as `root`, and the owner accepts a privileged helper |
+| 3 | C: key mapping | 11 |
+| 4 | B: event tap | 10 |
+
+`works with caveat` passes, and the caveat is repeated; `look at the screen` and `not run` do not. If none fits: not decided, name the missing lines. A clicker that fails under every route goes on a "not supported" list. Lines with env `options` or `karabiner` do not change the route; they become advice.
 
 ## Edge cases and failure modes
 
 | Case | Handling |
 |---|---|
-| Clicker = keyboard + consumer interface | One group; each interface that sent a learned press is captured. One may need root and the other not: row 3 lists both, and a partial seize is `doesn't` |
+| Clicker = keyboard + consumer interface | One group; each interface that sent a learned press is captured, or none **[C1]**. One may need root and the other not: row 3 is then `doesn't` for `user`, and its note names both codes |
 | Clicker with air mouse | Mouse in the same interface: seized with it, the pointer stops during the run (caveat). Separate interface: not captured |
 | Receiver shared with a keyboard | Typing the proof on that keyboard → `isYourKeyboard`. If that keyboard is paired but unused, the seize takes it too; harmless, since another keyboard is proven. FINDINGS advises: never share a receiver |
 | Clicker on both dongle and Bluetooth | Two profiles, `C1` and `C2` |
-| Two identical clickers | `ambiguous`: refuse, "unplug one" |
+| Two identical clickers | `ambiguous`, or `interfaceUnclear` without a location **[C6]**: refuse, "unplug one" |
 | Long press sends another key | `holdNext`, see above |
 | Clicker repeats by itself | Down/up pairs under 250 ms apart are counted; no debounce in the spike |
 | Clicker unplugged while a key is down | Clear held keys; no action |
 | BLE clicker leaves to sleep | Normal: `lost`, wait for arrival |
-| Karabiner or Options+ holds the device | `exclusiveAccess`: close at once, print the other client's name, offer `tap` |
-| Karabiner re-sends keys from its virtual keyboard | The proof then finds the virtual device: allowed as **proof**, never as a target |
+| Karabiner or Options+ holds the clicker | `heldByOther` before opening, or `exclusiveAccess` at the open: close at once, print the other client's name, offer `tap` **[C7]** |
+| Karabiner types through its virtual keyboard | `virtualKeyboard`: no `learn`, seize or swallowing. The comparison runs need the laptop's keyboard excluded in Karabiner **[C7]** |
 | Permission missing or withdrawn | Exit 3 before opening; mid-run open errors end the run as "not measured" |
 | Mac sleeps mid-run | Wall clock ends the run on wake; the seize lasts until then |
 | Secure input (password field) | Taps get no keys (reasoned); not tested |
@@ -237,18 +327,27 @@ Verdicts: `works` = tool true and owner yes; `works with caveat` = the same, wit
 
 One branch and small pull request per unit, stacked. No attribution lines in commits.
 
-**What a coder may run:** `swift build`, `swift test`, and the tool's `--help`, `list`, `self-check`, `table`, and `note` on made-up runs in tests. **Nothing else**: not `access`, `learn`, `exits`, `listen`, `seize` or `tap`, no `sudo`, no `hidutil property --set`. `list` was checked: it reads the registry only (probe). Tests use fakes; they never import IOKit, open a device, create a tap or call a request or check function. Reports contain no serial numbers and no list of the owner's devices.
+**What a coder may run:** `swift build`, `swift test`, and the tool's `--help`, `list`, `self-check`, `table`, and `note` on made-up runs in tests. **Nothing else**: not `access`, `learn`, `exits`, `listen`, `seize` or `tap`, no `sudo`, no `hidutil property --set`. `list` was checked: it reads the registry only (probe). `hidutil property --get` is allowed. Tests use fakes; they never import IOKit, open a device, create a tap or call a request or check function. Reports contain no serial numbers and no list of the owner's devices.
 
 | Unit | Owns | Depends on | Model / effort |
 |---|---|---|---|
-| **U1 Logic and results** | `Package.swift`, `.gitignore`, `FINDINGS.md`, `Sources/ClickerKit/**` except the files of U2 and U3, their tests, `main.swift` with `table` and `note` (without outside checks) | – | Sonnet / high |
-| **U2 Registry, exits, capture** | `Sources/ClickerKit/{Exits,CaptureSession}.swift`, `Sources/clicker-spike/{Registry,SystemExits,HIDCapture,Commands}.swift`, `main.swift`, tests `ExitTests`, `SessionTests`. Commands `list`, `self-check`, `access`, `learn`, `exits`, `listen`, `seize`; outside check in `note` | U1 | Opus / medium: a mistake can take the keyboard |
-| **U3 Tap** | `Sources/ClickerKit/TapMatcher.swift`, `Sources/clicker-spike/EventTap.swift`, `TapMatcherTests`; `tap`, the witness; the `tap` branches of `Commands.swift`, `main.swift` and `note`. Not the exit files | U2 | Opus / medium: it can swallow keys |
+| **U1 Logic and results**, then the fix round C1–C16 | `Package.swift`, `.gitignore`, `FINDINGS.md`, `Sources/ClickerKit/**` except the files of U2 and U3, their tests, `main.swift` with `table` and `note` (without outside checks) | – | Sonnet / high |
+| **U2 Registry, exits, capture** | `Sources/ClickerKit/{Exits,CaptureSession}.swift` (reuse `Exit` from `Arguments.swift`), `Sources/clicker-spike/{Registry,SystemExits,HIDCapture,Commands}.swift`, `main.swift`, tests `ExitTests`, `SessionTests`; the `heldByOther`, mapping and row 0 checks. Commands `list`, `self-check`, `access`, `learn`, `exits`, `listen`, `seize`; outside check in `note` | U1 | Opus / medium: a mistake can take the keyboard |
+| **U3 Tap** | `Sources/ClickerKit/TapMatcher.swift`, `Sources/clicker-spike/EventTap.swift`, `TapMatcherTests`; `tap`, the witness, rows 4 and 10 counts; the `tap` branches of `Commands.swift`, `main.swift` and `note`. Not the exit files | U2 | Opus / medium: it can swallow keys |
 | **U4 CoreHID attempt** | Only after live row 3, see above | live stage | Sonnet / medium |
 
 **U1 tests.** Groups: a mouse with two keyboard interfaces, a clicker with two interfaces, missing location. Guard: every refusal; `Built-In` on only one interface of a group; the built-in keyboard with vendor absent; a dongle that is also the keyboard; two matches; an accepted USB, Bluetooth and BLE clicker. Proof: one group; two groups; incomplete word. Decoder: down/up, repeat, modifier chord, usages 0–3 and 0xFFFFFFFF, consumer keys, unplugged while held. Learning: all problems, alternating button, hold. Reacquire: normal, ambiguous on return, five failures, guard refuses on return. Latency statistics for 0, 1 and 100 values; ticks to ms with 125/3. Verdict and conditions: `user` fails and `root` passes gives two lines; an unmeasured run does not hide a result; row 4 without a control run. Records contain no path; `|` is escaped.
 
-**U2 tests** (fakes for clock, exits, device opener, registry). Nothing is opened without permission. The guard is asked before every exclusive open. `exclusiveAccess` leads to close. A shared open never has the seize option. Release happens once for each cause; proven keyboard lost → release. A limit of 0, 4 or 301 is refused; 10 s cap before the proof. A silent HID queue or main thread → forced exit. Root refused for all but `seize`. Row 0 is false if another exit fired or the client is still listed.
+**U1 fix round tests**
+- C1: a second interface that declares a learned usage but never sent it is **not** returned; two senders: both; one sender missing; two with its shape; same clicker at another location accepted; a press from the mouse interface: `pointerOnly`; a press from a non-sender: `notConfirmed`; `returned` with a foreign shape: `notConfirmed`. Profile round trip; a file without `senders` does not decode.
+- C2: hold = Next's chord, Previous's, a new one; a hold press from another interface makes it a sender.
+- C4: `locked` for every line of the table; `seized-user` does not unlock root; another clicker, transport or env does not unlock; a later failure locks again; 10 s and 11 s; `--exit` with 11 s refused.
+- C5: every branch of `exitResult`.
+- C7: virtual proof (transport `Virtual`, missing); built-in without transport accepted as proof; held by another on a second interface of the group.
+- C9: guard asked on each of five retries; second interface arrives later.
+- C10 to C12, C15: row 4 without witness and `yes` gives the caveat; `witness` 0 with `witnessAll` 0 or absent: not measured, and an older result stays; empty table: 34 lines, no empty condition; the reason of an unmeasured run is shown.
+
+**U2 tests** (fakes for clock, exits, device opener, registry). Nothing is opened without permission. The guard is asked before every exclusive open. `exclusiveAccess` leads to close. A shared open never has the seize option. Release happens once for each cause; proven keyboard lost → release. A limit of 0, 4 or 301 is refused; 10 s cap before the proof. A silent HID queue or main thread → forced exit. Root refused for all but `seize`. Row 0: see C5. If the second of two opens fails, the first is closed. A stale open is closed. The guard gets a fresh registry reading each time. A mapping without `--mapped`, and the reverse, are refused.
 
 **U3 tests.** Swallowed only with a matching HID press; press from the laptop alone passes; both at once: only one is swallowed; HID report 10 ms late: swallowed; 25 ms late: passed; key up follows its key down; extra modifier passes; disabled by the system → ends, never re-enabled; the default is listen-only.
 
@@ -274,16 +373,16 @@ You need the clicker, its cable or pairing, and TextEdit with an empty document.
 2. `T list`. Plug in or pair the clicker, `T list` again: a new group. The Mac's own keyboard must say `refused: builtIn`. **If not, stop.**
 3. `T learn C1`. Answer rows 1 and 2.
 4. Exits, clicker open but not seized: `T exits C1 --exit time --seconds 5`, then `stuck`, `crash`, `control-c`, `terminate` (the tool prints the `kill` line for a second window), `hangup` (close the window). `T note 0 yes|no` after each. **If one says `doesn't`, stop.**
-5. Control run: `T listen C1`, TextEdit in front, 10 presses. The cursor should move; that is expected here.
-6. Seize without root: `T seize C1 --seconds 10`. "Not privileged" is the expected answer for a keyboard clicker; it is a result, not a fault.
-7. If you agreed to question 1: `sudo T seize C1 --seconds 10`, then with `--stuck`. After each, does the clicker work in TextEdit again? Answer row 0.
-8. `sudo T seize C1` (use it without `sudo` if step 6 worked): 30 presses with TextEdit in front while you type a sentence on the laptop, then 10 with Finder in front. Rows 4, 5, 6, with `--pressed 40`.
+5. Control run: `T listen C1`, TextEdit in front, 10 presses, then type `asdf asdf` on the laptop. The cursor should move; that is expected here.
+6. Seize without root: `T seize C1 --seconds 10`. "Not privileged" is the expected answer for a keyboard clicker; it is a result, not a fault. If it **works**, leave out `sudo` in steps 7 to 9.
+7. If you agreed to question 1 **[C4]**: `sudo T seize C1 --exit time --seconds 10`, then `--exit stuck`, `control-c`, `hangup`. After each: does the clicker work in TextEdit again? `T note 0 yes|no`. **If one says `doesn't`, stop.** Until all four pass, longer runs are refused.
+8. `sudo T seize C1`: 30 presses with TextEdit in front while you type `asdf asdf` again and again on the laptop (no key the clicker uses), then 10 presses with Finder in front. Answer rows 4, 5 and 6, the last with `--pressed 40`.
 9. Reconnect: the same with `--seconds 180`. Unplug the dongle, or switch the clicker or Bluetooth off, wait 10 s, connect again, press 5 times. Row 9.
 10. Sleep (Bluetooth): `T listen C1 --seconds 300`. Leave the clicker alone for 4 minutes, then press 5 times. Row 8.
-11. Fallback: allow Terminal under **Accessibility**, restart it. `T tap C1`, then `T tap C1 --swallow` twice at 10 s for row 0, then for 60 s: click, and type the same keys (arrows, Page Down) on the laptop. Row 10.
+11. Fallback: allow Terminal under **Accessibility**, restart it. `T tap C1`, then `T tap C1 --swallow --exit time --seconds 10` and `--exit stuck`, each with `T note 0`, then `T tap C1 --swallow`: click, and type the same keys (arrows, Page Down) on the laptop. Row 10.
 12. Optional, question 3. Key mapping; fill in the numbers from `T list`:
-    `hidutil property --matching '{"VendorID":V,"ProductID":P}' --set '{"UserKeyMapping":[{"HIDKeyboardModifierMappingSrc":0x70000004E,"HIDKeyboardModifierMappingDst":0x70000006F}]}'` (Page Down → F20). **Check that V and P are the clicker's.** `T listen C1`, press Next in TextEdit, Finder and Keynote. Undo: the same command with `"UserKeyMapping":[]`, then unplug the clicker; a restart also clears it.
-13. Repeat 3, 5 to 8 with `--env options` and `--env karabiner`, if you agreed to install them. Only then the next clicker.
+    `hidutil property --matching '{"VendorID":V,"ProductID":P}' --set '{"UserKeyMapping":[{"HIDKeyboardModifierMappingSrc":0x70000004E,"HIDKeyboardModifierMappingDst":0x70000006F}]}'` (Page Down → F20). **Check that V and P are the clicker's.** `T listen C1 --mapped`, press Next in TextEdit, Finder and Keynote, row 11. Undo: the same command with `"UserKeyMapping":[]`, then unplug the clicker; a restart also clears it.
+13. Repeat 3, 5 to 8 with `--env options` and `--env karabiner`, if you agreed to install them. For Karabiner, first exclude the laptop's keyboard in its device settings, otherwise the tool refuses (`virtualKeyboard`); with the clicker still handled by Karabiner `heldByOther` is the expected answer, then exclude the clicker too and repeat. Only then the next clicker.
 14. `T table` → `FINDINGS.md`. Remove Terminal from Input Monitoring and Accessibility.
 
 Optional: film clicker and screen together in slow motion. That is the only way to see the delay **before** the Mac receives the press.
@@ -317,3 +416,6 @@ None blocks the static stage; 4 blocks the live stage.
 - Whether `UserKeyMapping` leaves the values seen by `listen` unchanged, and whether F20 is ignored by PowerPoint and Keynote.
 - Whether event and HID timestamps are close enough for the 50 ms rule; `tap` logs the differences.
 - Whether CoreHID can seize a keyboard without root.
+- What transport Karabiner's virtual keyboard states, whether its hold on a device shows in `ClientOptions`, and what its device setting is called. If neither shows, the kernel's `exclusiveAccess` is what is left.
+- Whether a clicker describes its interfaces identically after a reconnect.
+- Whether `sudo` passes Control-C and the hang-up on to the tool (rows `seized-root/…`).
