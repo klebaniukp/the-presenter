@@ -22,6 +22,7 @@ struct PPTXFacts: Equatable, Sendable {
     var externalLinks: [PPTXLinkKind: Set<Int>] = [:]
     var media: [PPTXMedia] = [] // embedded video and audio, by part name
     var brokenVideoSlides: Set<Int> = [] // with a video that is neither in the file nor linked
+    var missingMediaSlides: Set<Int> = [] // with a shape whose sound or picture is not in the file
     var hasMacros = false
 }
 
@@ -265,6 +266,12 @@ private final class Deck {
             if part == nil, !isLinked { facts.brokenVideoSlides.insert(number) }
             return PPTXOutline.Video(part: part, rect: shape.rect, isRotated: shape.isRotated)
         }
+        // Only what a shape uses counts: a relationship that nothing on the slide points to may well lead nowhere.
+        let isGone = { (ids: [String]) in
+            let targets = ids.compactMap { named[$0]?.target }
+            return !targets.isEmpty && targets.allSatisfy { if case .absent = $0 { true } else { false } }
+        }
+        if shapes.media.contains(where: isGone) { facts.missingMediaSlides.insert(number) }
         return PPTXOutline.Slide(isHidden: isHidden, videos: videos)
     }
 
@@ -409,12 +416,14 @@ private struct Transform {
     var isFlippedDown = false
 }
 
-/// The pictures of one slide that are videos, with their places, collected element by element. The slide's own shape
-/// tree is not a group here: its transform is all zeros in files from PowerPoint.
+/// The pictures of one slide that are videos, with their places, and what the shapes use of pictures and sounds,
+/// collected element by element. The slide's own shape tree is not a group here: its transform is all zeros in files
+/// from PowerPoint.
 private struct VideoShapes {
     struct Shape {
         var media: String? // the relationship of `p14:media`
         var video: String? // the relationship of `a:videoFile`
+        var sound: String? // the relationship of `a:audioFile` or `a:wavAudioFile`
         var rect: CGRect?
         var isRotated = false
     }
@@ -431,6 +440,8 @@ private struct VideoShapes {
     let limit: Int
     let slideSize: CGSize?
     private(set) var found: [Shape] = []
+    /// For each picture or sound that a shape uses, the relationships that name it.
+    private(set) var media: [[String]] = []
     private var groups: [Transform] = [] // of the open groups, the outermost first
     private var picture: Picture?
 
@@ -462,6 +473,9 @@ private struct VideoShapes {
             picture?.shape.media = tag.reference("embed") ?? tag.reference("link")
         case "audioFile", "wavAudioFile", "audioCd":
             picture?.hasAudioFile = true
+            picture?.shape.sound = tag.reference("link") ?? tag.reference("embed")
+        case "blip" where path.contains("spTree"), "snd" where path.contains("spTree"):
+            if let id = tag.reference("embed") { media.append([id]) }
         default:
             break
         }
@@ -506,6 +520,9 @@ private struct VideoShapes {
     private mutating func endPicture() {
         guard let picture else { return }
         self.picture = nil
+        if picture.hasAudioFile, !picture.hasVideoFile {
+            media.append([picture.shape.media, picture.shape.sound].compactMap(\.self))
+        }
         // `p14:media` marks sounds too.
         guard picture.hasVideoFile || picture.hasMedia && !picture.hasAudioFile, found.count < limit else { return }
         var shape = picture.shape
