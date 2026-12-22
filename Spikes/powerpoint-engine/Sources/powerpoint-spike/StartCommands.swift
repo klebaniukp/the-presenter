@@ -24,21 +24,27 @@ extension Session {
         case .failure(let failure):
             print("consent: \(describe(failure))")
             guard failure.kind == .needsConsent || failure.kind == .notPermitted else {
-                throw .failed("PowerPoint did not answer: \(describe(failure))")
+                throw .event("PowerPoint did not answer", failure)
             }
-            if ask { verdict(RowID.permission, "probe", .no, "consent not granted: \(failure.kind.rawValue)") }
+            if ask { verdict(RowID.permission, "probe", .no, "consent not granted: \(brief(failure))") }
             throw .permission(failure)
         }
     }
 
     func open(_ deck: URL) throws(CommandError) {
+        try recordingFailure(RowID.open, "open") { session throws(CommandError) in try session.openDeck(deck) }
+    }
+
+    private func openDeck(_ deck: URL) throws(CommandError) {
         switch try read(PPT.countPresentations) {
         case .success(.int(0)): break
         case .success(.int(let count)):
             throw .failed("PowerPoint has \(count) presentation(s) open; close them first")
-        case .success(let value): throw .failed("count presentations: unexpected reply \(value)")
+        case .success(let value):
+            print("count presentations: got \(value)")
+            throw .failed("count presentations: unexpected reply")
         case .failure(let failure) where failure.kind == .notRunning: break  // open launches it
-        case .failure(let failure): throw .failed("count presentations: \(describe(failure))")
+        case .failure(let failure): throw .event("count presentations", failure)
         }
 
         let windowsBefore = Set(windows().map(\.id))
@@ -47,6 +53,13 @@ extension Session {
             do {
                 try environment.openFile(deck)
             } catch {
+                // The system's text names the file: the table gets the code.
+                let code = (error as NSError).code
+                environment.log(
+                    LogRecord(
+                        command: "open", row: RowID.open, reply: ContinuousClock.now - sentAt,
+                        failure: AEFailure(code: code), file: deck))
+                verdict(RowID.open, "open", .no, "could not open (error \(code))", file: deck)
                 throw .failed("could not open: \(error.localizedDescription)")
             }
             var refused: CommandError?
@@ -67,7 +80,7 @@ extension Session {
         let newWindows = opened.value.newWindows
         print("new windows: \(newWindows.count)")
         for window in newWindows { print("  " + windowLine(window)) }
-        recordFocus("open", [opened.focus])
+        recordFocus("open", [(opened.focus, opened.value.listed != nil)])
 
         guard let listed = opened.value.listed else {
             let note = "not listed in time; \(newWindows.count) new window(s)"
@@ -83,6 +96,12 @@ extension Session {
     }
 
     func start(from: Int, type: ShowType, moveTo: Int?) throws(CommandError) {
+        try recordingFailure(RowID.start, "start") { session throws(CommandError) in
+            try session.startShow(from: from, type: type, moveTo: moveTo)
+        }
+    }
+
+    private func startShow(from: Int, type: ShowType, moveTo: Int?) throws(CommandError) {
         try requirePresentation()
         guard try requiredInt(PPT.countShowWindows) == 0 else {
             throw .failed("a slide show is already running; run stop first")
@@ -102,11 +121,12 @@ extension Session {
 
         var notSet: [String] = []
         for event in PPT.showSetup(from: from, to: total, type: type) {
-            guard let failure = try measure(event).sample.failure else { continue }
+            guard let failure = try measure(event, failureRow: RowID.start).sample.failure else { continue }
             print("\(event.name): \(describe(failure))")
             // A hung or missing app: sending more would only queue up behind it.
             if failure.kind == .timeout || failure.kind == .notRunning {
-                throw .failed("\(event.name): \(describe(failure)); not repeated")
+                print("not repeated")
+                throw .event(event.name, failure)
             }
             notSet.append(event.name)
         }
@@ -119,10 +139,10 @@ extension Session {
         let run = try focused { () throws(CommandError) -> Measured in
             let measured = try measure(PPT.runSlideShow, timeout: DefaultTimeout.openOrStart, row: RowID.start)
             if let failure = measured.sample.failure, failure.kind != .timeout {
-                verdict(RowID.start, "start", .no, "run slide show: \(describe(failure))")
-                throw .failed("run slide show: \(describe(failure))")
+                verdict(RowID.start, "start", .no, "run slide show: \(brief(failure))")
+                throw .event("run slide show", failure)
             }
-            _ = lag(since: measured.sentAt) {
+            _ = lag(since: measured.sentAt, within: environment.startTimeout) {
                 if windowLag == nil {
                     // The show window is the largest one that appeared.
                     showWindow = windows().filter { !windowsBefore.contains($0.id) }
@@ -133,19 +153,23 @@ extension Session {
                     shown = try int(PPT.slideIndex)
                     if shown == from { positionLag = ContinuousClock.now - measured.sentAt }
                 }
+                // A show may reuse a window: once the slide is there, do not wait long for a new one.
+                if let positionLag, ContinuousClock.now - measured.sentAt - positionLag > environment.effectTimeout {
+                    return true
+                }
                 return windowLag != nil && positionLag != nil
             }
             return measured
         }
         let reply = run.value.sample.reply
-        let none = "no change within \(environment.effectTimeout)"
+        let none = "no change within \(environment.startTimeout)"
         print("reply: \(run.value.sample.failure.map(describe) ?? milliseconds(reply))")
         print("slide show window: \(windowLag.map(milliseconds) ?? none)")
         print("slide \(from) on screen: \(positionLag.map(milliseconds) ?? "\(none) (slide index \(text(shown)))")")
         record(lag: positionLag, row: RowID.position, command: "start")
 
         let landed = try place(showWindow, moveTo: moveTo, displays: displays, type: type)
-        recordFocus("start", [run.focus])
+        recordFocus("start", [(run.focus, windowLag != nil || positionLag != nil)])
         verdict(RowID.display, "start", landed.verdict, landed.note)
 
         var note = "from \(from): window \(windowLag.map(milliseconds) ?? "not seen"), "
@@ -182,7 +206,10 @@ extension Session {
             // Without a window to look at, the move is neither seen nor disproved.
             missed = arrived == nil && window != nil
             moved = arrived == nil ? "; move to display \(moveTo) not seen" : "; moved to display \(moveTo)"
-            if let failure = measured.sample.failure { moved += " (\(describe(failure)))" }
+            if let failure = measured.sample.failure {
+                print("\(measured.sample.command): \(describe(failure))")
+                moved += " (\(brief(failure)))"
+            }
             print("move to display \(moveTo): \(arrived.map(milliseconds) ?? "not seen there")")
         }
         print("show is on display: \(number(current?.displayID))")

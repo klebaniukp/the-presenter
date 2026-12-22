@@ -51,35 +51,35 @@ extension Session {
         say("Starting at slide \(last) of \(slides).")
         let started = try send(Keynote.start(from: last), DefaultTimeout.openOrStart)
         if case .failure(let failure) = started.result {
-            record("end-test", row: "9", verdict: failure.verdict, measured: started, note: failure.message)
+            record("end-test", row: "9", verdict: failure.verdict, measured: started, note: failure.tableNote)
             say("Start failed: \(failure.message) (\(failure.code)).")
             return ExitCode.failed
         }
         var show: WindowInfo?
-        var playing: Bool?
+        // `playing` is deprecated: a false from it means something only after it read true.
+        var playingSeen = false
         _ = waitUntil(since: started.sentAt, poll: timings.poll, timeout: timings.showStart) {
-            show = newWindows(since: idsBefore).max {
-                $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height
-            }
-            playing = isPlaying()
-            return show != nil && playing == true
+            show = largest(newWindows(since: idsBefore))
+            if isPlaying() == true { playingSeen = true }
+            return show != nil && playingSeen
         }
-        guard show != nil || playing == true else {
+        guard show != nil || playingSeen else {
             record("end-test", row: "9", verdict: .ask, note: "the show was not seen to start")
             throw Halt(message: "Neither a show window nor `playing` appeared; not pressing Next.")
         }
         say(show.map { "Show \(describe($0))" } ?? "No show window seen; only `playing` can tell the end.")
+        if !playingSeen { say("`playing` has not read true; until it does, only the show window can tell the end.") }
 
         for press in 1...maxEndPresses {
             let measured = try send(Keynote.showNext(via: via))
             var failure: AEFailure?
             if case .failure(let error) = measured.result { failure = error }
             if let failure, failure.kind == .other {
-                record("end-test", row: "9", verdict: .no, measured: measured, note: failure.message)
+                record("end-test", row: "9", verdict: .no, measured: measured, note: failure.tableNote)
                 say("Press \(press): \(failure.message) (\(failure.code)).")
                 return ExitCode.failed
             }
-            let end = sampleEnd(of: show?.id, press: press, since: measured.sentAt)
+            let end = sampleEnd(of: show?.id, press: press, since: measured.sentAt, playingSeen: &playingSeen)
             // The window also disappears with a crash, which is not an end of show.
             if env.app().pid == nil {
                 let note = "Keynote quit after press \(press) from slide \(last)"
@@ -88,7 +88,8 @@ extension Session {
                 return ExitCode.failed
             }
             if end.ended {
-                let state = end.state.map { "`playing` false after \($0.ms)" } ?? "`playing` never read false"
+                let state = end.state.map { "`playing` false after \($0.ms)" }
+                    ?? "`playing` never read \(playingSeen ? "false" : "true")"
                 let window = end.window.map { "show window gone after \($0.ms)" } ?? "show window still on screen"
                 let note = "from slide \(last), ended after press \(press): \(state), \(window)"
                 record(
@@ -100,21 +101,23 @@ extension Session {
             }
             if let failure {
                 // Timeout or a vanished app: the outcome is unknown and nothing more is sent.
-                record("end-test", row: "9", verdict: .ask, measured: measured, note: failure.message)
+                record("end-test", row: "9", verdict: .ask, measured: measured, note: failure.tableNote)
                 say("Press \(press): \(failure.message). Stopping; nothing is sent again.")
                 return ExitCode.failed
             }
         }
+        // With `playing` unusable and the window still there, the show may well have ended unseen.
+        let unseen = playingSeen ? "" : "; `playing` never read true, so look at the screen"
         record(
-            "end-test", row: "9", verdict: .no,
-            note: "from slide \(last), no end seen after \(maxEndPresses) presses")
+            "end-test", row: "9", verdict: playingSeen ? .no : .ask,
+            note: "from slide \(last), no end seen after \(maxEndPresses) presses\(unseen)")
         say("Gave up after \(maxEndPresses) presses. The show is left as it is; see `stop`.")
         return ExitCode.failed
     }
 
     /// Samples after one press: until the effect timeout, or a little past the first sign of the end.
     private func sampleEnd(
-        of showWindow: Int?, press: Int, since sentAt: ContinuousClock.Instant
+        of showWindow: Int?, press: Int, since sentAt: ContinuousClock.Instant, playingSeen: inout Bool
     ) -> (ended: Bool, state: Duration?, window: Duration?) {
         var deadline = sentAt + timings.effect
         var previous: Observation?
@@ -131,7 +134,8 @@ extension Session {
                 previous = now
             }
             let wasSeen = state != nil || window != nil
-            if state == nil, now.playing == false { state = elapsed }
+            if now.playing == true { playingSeen = true }
+            if playingSeen, state == nil, now.playing == false { state = elapsed }
             if window == nil, let showWindow, !now.windows.contains(showWindow) { window = elapsed }
             if !wasSeen, state != nil || window != nil { deadline = .now + timings.afterEnd }
             guard ContinuousClock.now < deadline else { break }

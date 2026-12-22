@@ -31,6 +31,24 @@ final class FakePowerPoint: @unchecked Sendable {
     var responses: [String: FakeResponse] = [:]
     /// `run slide show` starts on this slide instead of the one that was set.
     var startsOn: Int?
+    var effectTimeout: Duration = .milliseconds(30)
+    var startTimeout: Duration = .milliseconds(200)
+    /// The show appears this long after the reply to `run slide show`.
+    var startDelay: Duration = .zero
+    /// Next moves the slide this long after its reply, and the show position follows later still.
+    var effectDelay: Duration = .zero
+    var positionDelay: Duration = .zero
+    private var laggingPosition: Int?
+    private var pending: [(at: ContinuousClock.Instant, change: () -> Void)] = []
+    /// A reply of its own for some events; nil leaves the event to the app.
+    var intercept: ((AppleEvent) -> FakeResponse?)?
+    /// Events, by name, that are carried out and whose reply never arrives.
+    var actsWithoutReplying: Set<String> = []
+    var openError: (any Error)?
+    /// Pictures or pages an export writes; nil is one per slide.
+    var exportCount: Int?
+    /// Writes this instead of a proper export.
+    var onExport: ((URL) -> Void)?
 
     let displays = [
         DisplayInfo(id: 1, bounds: CGRect(x: 0, y: 0, width: 1440, height: 900)),
@@ -61,11 +79,13 @@ final class FakePowerPoint: @unchecked Sendable {
             appVersion: { "16.114.1" },
             windows: { [unowned self] _ in
                 onLook?()
+                settle()
                 return screen
             },
             displays: { [unowned self] in displays },
             frontmost: { [unowned self] in frontmost },
             openFile: { [unowned self] file in
+                if let openError { throw openError }
                 opened.append(file)
                 running = true
                 presentations = 1
@@ -73,7 +93,8 @@ final class FakePowerPoint: @unchecked Sendable {
             },
             output: { [unowned self] in output.append($0) },
             log: { [unowned self] in records.append($0) })
-        environment.effectTimeout = .milliseconds(30)
+        environment.effectTimeout = effectTimeout
+        environment.startTimeout = startTimeout
         environment.poll = .milliseconds(2)
         environment.watchInterval = .milliseconds(5)
         return Session(environment: environment, override: override)
@@ -88,6 +109,18 @@ final class FakePowerPoint: @unchecked Sendable {
         showRunning = true
         slide = number
         screen.append(Self.window(20, displays[0].bounds, display: 1))
+    }
+
+    private func later(_ delay: Duration, _ change: @escaping () -> Void) {
+        pending.append((ContinuousClock.now + delay, change))
+    }
+
+    /// Carries out what is due. Called before every look at the app.
+    private func settle() {
+        let now = ContinuousClock.now
+        let due = pending.filter { $0.at <= now }
+        pending.removeAll { $0.at <= now }
+        for item in due { item.change() }
     }
 
     private func endShow() {
@@ -117,7 +150,13 @@ final class FakePowerPoint: @unchecked Sendable {
 
     private func respond(_ event: AppleEvent) -> FakeResponse {
         guard running else { return .fail(AEFailure(code: -600)) }
-        if let response = responses[event.name] { return response }
+        settle()
+        if let response = intercept?(event) ?? responses[event.name] { return response }
+        let reply = carryOut(event)
+        return actsWithoutReplying.contains(event.name) ? .timeOut : reply
+    }
+
+    func carryOut(_ event: AppleEvent) -> FakeResponse {
         guard case .object(let direct) = event.direct else { return noSuchObject }
         switch event.eventClass + event.eventID {
         case Sdef.commands["count"]: return count(event, in: direct)
@@ -135,10 +174,17 @@ final class FakePowerPoint: @unchecked Sendable {
         case Sdef.commands["run slide show"] where direct == Sdef.settings:
             var from = 1
             if case .int(let number) = settings[Sdef.properties["starting slide"]!] { from = number }
-            startShow(on: startsOn ?? from)
+            let number = startsOn ?? from
+            if startDelay > .zero { later(startDelay) { self.startShow(on: number) } } else { startShow(on: number) }
             return .reply(.object(Sdef.showWindow))
         case Sdef.commands["go to next slide"] where direct == Sdef.showView && showRunning:
-            if let left = builds[slide], left > 0 {
+            if effectDelay > .zero {
+                later(effectDelay) {
+                    self.laggingPosition = self.slide
+                    self.slide += 1
+                    self.later(self.positionDelay) { self.laggingPosition = nil }
+                }
+            } else if let left = builds[slide], left > 0 {
                 builds[slide] = left - 1
             } else if slide < slides {
                 slide += 1
@@ -164,7 +210,7 @@ final class FakePowerPoint: @unchecked Sendable {
         case Sdef.commands["save"] where direct == Sdef.presentation:
             guard case .file(let target) = event.params["kfil"], case .enumCode(let format) = event.params["fltp"]
             else { return noSuchObject }
-            if exportWrites { write(target, as: format) }
+            if let onExport { onExport(target) } else if exportWrites { write(target, as: format) }
             return .reply(.none)
         default:
             return noSuchObject
@@ -207,7 +253,7 @@ final class FakePowerPoint: @unchecked Sendable {
         }
         guard showRunning else { return noSuchObject }
         return reply("slide state", of: Sdef.showView, .enumCode(state))
-            ?? reply("current show position", of: Sdef.showView, .int(slide))
+            ?? reply("current show position", of: Sdef.showView, .int(laggingPosition ?? slide))
             ?? reply("slide index", of: Sdef.currentSlide, .int(slide))
             ?? reply("slide number", of: Sdef.currentSlide, .int(slide))
             ?? reply("print steps", of: Sdef.currentSlide, .int(1 + (builds[slide] ?? 0)))
@@ -217,20 +263,25 @@ final class FakePowerPoint: @unchecked Sendable {
             ?? noSuchObject
     }
 
+    static let onePixelPNG = Data(
+        base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"
+            + "AAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")!
+
     private func write(_ target: URL, as format: String) {
         if format == Sdef.values["save as PDF"] {
             var box = CGRect(x: 0, y: 0, width: 720, height: 405)
             let context = CGContext(target as CFURL, mediaBox: &box, nil)!
-            context.beginPDFPage(nil)
-            context.endPDFPage()
+            for _ in 0..<(exportCount ?? slides) {
+                context.beginPDFPage(nil)
+                context.endPDFPage()
+            }
             context.closePDF()
         } else {
             // A 1 x 1 PNG.
-            let encoded = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"
-                + "AAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
-            let png = Data(base64Encoded: encoded)!
             try! FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
-            for name in ["Slide1.png", "Slide2.png"] { try! png.write(to: target.appending(path: name)) }
+            for number in stride(from: 1, through: exportCount ?? slides, by: 1) {
+                try! Self.onePixelPNG.write(to: target.appending(path: "Slide\(number).png"))
+            }
         }
     }
 }

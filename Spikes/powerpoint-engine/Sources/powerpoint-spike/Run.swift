@@ -9,6 +9,12 @@ let permissionHelp = """
 extension Session {
     /// Runs a parsed subcommand and returns the exit code: 0 done, 1 failed, 3 permission missing.
     func run(_ command: Command, runs: URL) -> Int32 {
+        var session = self
+        session.subcommand = command.name
+        return session.perform(command, runs: runs)
+    }
+
+    private func perform(_ command: Command, runs: URL) -> Int32 {
         do throws(CommandError) {
             switch command {
             case .help: print(usage)
@@ -34,6 +40,9 @@ extension Session {
             switch error {
             case .failed(let message):
                 print("error: \(message)")
+                return 1
+            case .event(let name, let failure):
+                print("error: \(name): \(describe(failure))")
                 return 1
             case .permission(let failure):
                 print("error: \(describe(failure))")

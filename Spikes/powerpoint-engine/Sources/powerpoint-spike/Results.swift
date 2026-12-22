@@ -28,12 +28,16 @@ let capabilities: [(id: String, capability: String)] = [
 
 /// Merges all runs. A record with a verdict replaces the earlier verdict of the same subcommand, so
 /// repeating a step corrects it; across subcommands the worst verdict of a row wins.
-/// Records with a time feed the numbers of their row.
+/// Records with a time feed the numbers of their row, each subcommand on its own.
 func resultRows(from records: [LogRecord]) -> [ResultRow] {
-    struct Row {
+    struct Times {
         var replies: [Duration] = []
         var failures = 0
         var lags: [Duration] = []
+    }
+    struct Row {
+        var timed: [String] = []
+        var times: [String: Times] = [:]
         var commands: [String] = []
         var latest: [String: (verdict: Verdict, note: String)] = [:]
     }
@@ -41,10 +45,17 @@ func resultRows(from records: [LogRecord]) -> [ResultRow] {
     for record in records {
         guard let id = record.row else { continue }
         var row = rows[id] ?? Row()
-        if let reply = record.replyMilliseconds {
-            if record.failure == nil { row.replies.append(.seconds(reply / 1000)) } else { row.failures += 1 }
+        if record.replyMilliseconds != nil || record.effectLagMilliseconds != nil {
+            // An event is logged under its own name, with the subcommand beside it.
+            let command = record.details["subcommand"] ?? record.command
+            if row.times[command] == nil { row.timed.append(command) }
+            var times = row.times[command] ?? Times()
+            if let reply = record.replyMilliseconds {
+                if record.failure == nil { times.replies.append(.seconds(reply / 1000)) } else { times.failures += 1 }
+            }
+            if let lag = record.effectLagMilliseconds { times.lags.append(.seconds(lag / 1000)) }
+            row.times[command] = times
         }
-        if let lag = record.effectLagMilliseconds { row.lags.append(.seconds(lag / 1000)) }
         if let verdict = record.verdict {
             if row.latest[record.command] == nil { row.commands.append(record.command) }
             row.latest[record.command] = (verdict, record.details["note"] ?? "")
@@ -55,10 +66,16 @@ func resultRows(from records: [LogRecord]) -> [ResultRow] {
     return capabilities.map { id, capability in
         guard let row = rows[id] else { return ResultRow(id: id, capability: capability) }
         var numbers: [String] = []
-        if !row.replies.isEmpty || row.failures > 0 {
-            numbers.append("reply: " + Stats(durations: row.replies, failures: row.failures).summary)
+        for command in row.timed {
+            guard let times = row.times[command] else { continue }
+            if !times.replies.isEmpty || times.failures > 0 {
+                let stats = Stats(durations: times.replies, failures: times.failures)
+                numbers.append("\(command) reply: \(stats.summary)")
+            }
+            if !times.lags.isEmpty {
+                numbers.append("\(command) effect lag: \(Stats(durations: times.lags).summary)")
+            }
         }
-        if !row.lags.isEmpty { numbers.append("effect lag: " + Stats(durations: row.lags).summary) }
         let latest = row.commands.compactMap { command in row.latest[command].map { (command, $0) } }
         let notes = latest.filter { !$0.1.note.isEmpty }.map { "\($0.0): \($0.1.note)" }
         return ResultRow(

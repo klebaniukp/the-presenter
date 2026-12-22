@@ -73,7 +73,7 @@ extension Session {
             let found = ExportSummary(at: destination, format: format)
             record(
                 command, row: "10", verdict: failure.verdict, measured: measured, file: destination,
-                note: "\(failure.message); \(found.text)")
+                note: "\(failure.tableNote); \(found.text)")
             say("Export failed: \(failure.message) (\(failure.code)). On disk: \(found.text). "
                 + "Was there a file-access dialog?")
             return ExitCode.failed

@@ -17,6 +17,28 @@ enum Command: Equatable {
     case stop
     case table
     case clicks(deck: URL)
+
+    /// The subcommand as the table names it; the two export formats are measured apart.
+    var name: String {
+        switch self {
+        case .help: "help"
+        case .probe: "probe"
+        case .open: "open"
+        case .start: "start"
+        case .status: "status"
+        case .next: "next"
+        case .previous: "previous"
+        case .burst: "burst"
+        case .goto: "goto"
+        case .notes: "notes"
+        case .endTest: "end-test"
+        case .export(let format, _): "export \(format.rawValue)"
+        case .watch: "watch"
+        case .stop: "stop"
+        case .table: "table"
+        case .clicks: "clicks"
+        }
+    }
 }
 
 struct Invocation: Equatable {
@@ -44,7 +66,7 @@ let usage = """
       next [--count N] [--every ms]
       previous [--count N] [--every ms]
       burst [--count N]             send Next N times without pauses (default 5)
-      goto <N>                      try each way of jumping to slide N during a show
+      goto <N>                      try each way of jumping to slide N during a show, until one times out
       notes [N]                     notes of slide N, or of the slide on screen
       end-test                      go to the last slide and press Next until the show ends
       export --as png|pdf --out <dir>
