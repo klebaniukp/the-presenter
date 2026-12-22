@@ -171,7 +171,8 @@ func askingWritesRow16InARunOfItsOwn(before: Bool, after: Bool) throws {
 
 @MainActor
 private func captureSession(
-    _ world: World, output: CaptureOutput, seconds: Int = 60, sink: FakeSink = FakeSink()
+    _ world: World, output: CaptureOutput, seconds: Int = 60, sink: FakeSink = FakeSink(),
+    said: Said = Said()
 ) throws -> OutputSession {
     try OutputSession(
         target: target.uuid, limit: try #require(TimeLimit(seconds: seconds)),
@@ -180,7 +181,7 @@ private func captureSession(
         makeRun: {
             try Run(
                 rows: ["13K", "14K", "15K"],
-                condition: Condition(name: "accessory/\(output.rawValue)", level: 5001), sink: sink, say: { _ in })
+                condition: Condition(name: "accessory/\(output.rawValue)", level: 5001), sink: sink, say: said.add)
         })
 }
 
@@ -250,9 +251,16 @@ func thePictureIsVisibleOnlyWithNothingAboveIt(windows: [Window], expected: Bool
 // MARK: Pass rules [C11]
 
 private func outcomes(
-    _ frames: [CapturedFrame], to end: Double = 1, samples: Int = 400, hidden: Int = 0
+    _ frames: [CapturedFrame], to end: Double = 1, samples: Int = 400, hidden: Int = 0,
+    size: PixelSize? = native, layerFailures: LayerFailures = .none
 ) -> [Outcome] {
-    captureOutcomes(frames, from: 0, to: end, native: native, samples: samples, hidden: hidden)
+    captureOutcomes(
+        frames, from: 0, to: end, native: size, samples: samples, hidden: hidden, layerFailures: layerFailures)
+}
+
+/// Timed frames, all shown at 0 so that the difference is exactly the latency.
+private func timed(_ count: Int, latency: Double?) -> [CapturedFrame] {
+    Array(repeating: frame(at: 0, latency: latency), count: count)
 }
 
 @Test(arguments: [(2.0, true), (2.001, false)])
@@ -269,23 +277,63 @@ func row13AllowsAGapOfOneSecond(second: Double, passes: Bool) {
 
 @Test(arguments: [(0.05, true), (0.0501, false)])
 func row14ComparesTheMedianWithItsLimit(latency: Double, passes: Bool) throws {
-    // Shown at 0, so that the difference is exactly the latency.
-    let result = outcomes([frame(at: 0, latency: latency)])[1]
+    let result = outcomes(timed(150, latency: latency))[1]
     let median = try #require(result.numbers[Record.medianMsKey])
     #expect(result.tool == passes)
     #expect(abs(median - latency * 1000) < 1e-6)
 }
 
-/// Samples, hidden samples, latency of the one frame.
+/// Samples, hidden samples, latency of the frames.
 @Test(arguments: [
     (400, 1, 0.02), (400, 400, 0.02), (0, 0, 0.02),
     // No timing, and two clocks that do not fit.
     (400, 0, nil), (400, 0, -0.5), (400, 0, 7000.0),
 ])
 func row14IsNotMeasured(samples: Int, hidden: Int, latency: Double?) {
-    let result = outcomes([frame(at: 0.5, latency: latency)], samples: samples, hidden: hidden)[1]
+    let result = outcomes(timed(200, latency: latency), samples: samples, hidden: hidden)[1]
     #expect(result.tool == nil)
     #expect(result.note.hasPrefix("not measured"))
+}
+
+@Test(arguments: [(0, false), (1, false), (20, false), (149, false), (150, true), (1200, true)])
+func row14NeedsEnoughTimedFrames(count: Int, measured: Bool) {
+    // Untimed frames besides them do not help.
+    let result = outcomes(timed(count, latency: 0.02) + timed(500, latency: nil))[1]
+    #expect((result.tool != nil) == measured)
+    #expect(result.numbers["timedFrames"] == Double(count))
+    #expect(result.note.contains("fewer than 150") == !measured)
+}
+
+/// A clip at 15 frames a second on a 60 Hz stream: three idle frames after each complete one.
+@Test func aClipAtFifteenFramesASecondIsEnough() {
+    let frames = (0..<1200).map { frame(at: Double($0) / 60, latency: 0.02, complete: $0 % 4 == 0) }
+    let results = outcomes(frames, to: 20)
+    #expect(results[0].tool == true)
+    #expect(results[1].tool == true)
+    #expect(results[1].numbers["timedFrames"] == 300)
+}
+
+@Test func row14IsNotMeasuredWhenTheLayerFailed() {
+    let result = outcomes(
+        timed(300, latency: 0.02), layerFailures: LayerFailures(count: 3, first: "renderer error -1"))[1]
+    #expect(result.tool == nil)
+    #expect(result.note == "not measured: the display layer failed 3 times, first: renderer error -1")
+    #expect(result.numbers["layerFailures"] == 3)
+    #expect(result.numbers["timedFrames"] == 300)
+}
+
+/// The times of the last frames of a 20 s measurement, and what the note says.
+@Test(arguments: [
+    (Array(stride(from: 0.5, through: 9, by: 0.5)), "the picture stopped changing after 9 s (did the video end?)"),
+    ([], "the picture stopped changing after 0 s (did the video end?)"),
+    // A hole in the middle: it did not stop.
+    ([0.5] + Array(stride(from: 5, through: 19.5, by: 0.5)), ""),
+    (Array(stride(from: 0.5, through: 19.5, by: 0.5)), ""),
+])
+func row13SaysWhenThePictureStopped(received: [Double], note: String) {
+    let delivery = outcomes(received.map { frame(at: $0) }, to: 20)[0]
+    #expect(delivery.note == note)
+    #expect(delivery.tool == (received.count == 39))
 }
 
 @Test func row15NeedsTheNativeSizeInEveryFrame() {
@@ -295,6 +343,114 @@ func row14IsNotMeasured(samples: Int, hidden: Int, latency: Double?) {
     #expect(wrong.tool == false)
     #expect(wrong.numbers == ["width": 1280, "height": 720, "nativeWidth": 2560, "nativeHeight": 1440])
     #expect(outcomes([frame(at: 0.5, complete: false)])[2].tool == nil)
+    #expect(outcomes([frame(at: 0.5)], size: nil)[2].tool == nil)
+}
+
+// MARK: The display layer
+
+private final class FakeLayer: FrameLayer {
+    var failure: String?
+    /// The next frame fails as it is handed over.
+    var rejectsNext = false
+    private(set) var taken: [Int] = []
+    private(set) var flushes = 0
+
+    func enqueue(_ frame: Int) {
+        taken.append(frame)
+        if rejectsNext {
+            rejectsNext = false
+            failure = "renderer error -1"
+        }
+    }
+    func flush() {
+        flushes += 1
+        failure = nil
+    }
+}
+
+private final class Said: @unchecked Sendable {
+    private let lock = NSLock()
+    private var texts: [String] = []
+    var all: [String] { lock.withLock { texts } }
+    func add(_ text: String) { lock.withLock { texts.append(text) } }
+}
+
+private func frameLog(_ layer: FakeLayer, said: Said = Said()) -> FrameLog<FakeLayer> {
+    FrameLog(layer: layer, say: said.add)
+}
+
+/// Hands over frame `number` at that second, shown then too.
+private func hand(_ log: FrameLog<FakeLayer>, _ number: Int) {
+    log.receive(number, received: Double(number), shown: Double(number), size: native)
+}
+
+@Test func aFrameTheLayerRejectsGetsNoPresentedTime() {
+    let layer = FakeLayer()
+    let said = Said()
+    let log = frameLog(layer, said: said)
+    layer.rejectsNext = true
+    hand(log, 1)
+    // Found at once, not only by the next tick or frame.
+    #expect(log.failures.count == 1)
+    #expect(layer.flushes == 1)
+    log.presented(at: 1.5)
+    layer.rejectsNext = true
+    hand(log, 2)
+    hand(log, 3)
+    log.presented(at: 3.5)
+    let frames = log.close()
+    #expect(frames.map { $0.timing?.presented } == [nil, nil, 3.5])
+    #expect(frames.count { $0.complete } == 3)
+    #expect(log.failures == LayerFailures(count: 2, first: "renderer error -1"))
+    #expect(layer.flushes == 2)
+    #expect(layer.taken == [1, 2, 3])
+    // Only the first is printed.
+    #expect(said.all.count == 1)
+}
+
+@Test func aFailureFoundBeforeStampingLeavesTheFramesUntimed() {
+    let layer = FakeLayer()
+    let log = frameLog(layer)
+    hand(log, 1)
+    layer.failure = "renderer error -2"
+    log.presented(at: 1.5)
+    #expect(log.failures.count == 1)
+    #expect(layer.flushes == 1)
+    #expect(log.close().map { $0.timing?.presented } == [nil])
+}
+
+@Test func aFailureFoundBeforeTheNextFrameIsCounted() {
+    let layer = FakeLayer()
+    let log = frameLog(layer)
+    hand(log, 1)
+    layer.failure = "renderer error -3"
+    hand(log, 2)
+    log.presented(at: 2.5)
+    #expect(log.failures.count == 1)
+    #expect(log.close().map { $0.timing?.presented } == [nil, 2.5])
+}
+
+@Test func aFailureAfterTheLastTickIsFoundAtTheEnd() {
+    let layer = FakeLayer()
+    let log = frameLog(layer)
+    hand(log, 1)
+    log.presented(at: 1.5)
+    layer.failure = "renderer error -4"
+    _ = log.close()
+    _ = log.close()
+    #expect(log.failures.count == 1)
+}
+
+@Test func aReportedFailureCountsAndOutlivesAReset() {
+    let layer = FakeLayer()
+    let log = frameLog(layer)
+    log.failed("decode error -5")
+    log.reset()
+    #expect(log.failures == LayerFailures(count: 1, first: "decode error -5"))
+    // After the end nothing is added.
+    _ = log.close()
+    #expect(log.receive(1, received: 1, shown: 1, size: native) == false)
+    #expect(layer.taken.isEmpty)
 }
 
 // MARK: Saved frames
@@ -323,6 +479,9 @@ private final class FakeStream: CaptureStream {
     private let world: World
     var failure: String?
     var startFails = false
+    var layerFailures = LayerFailures.none
+    var frameSize = native
+    var failingSaves: Set<KeptFrame> = []
     var interval = 0.1
     var latency = 0.02
     private(set) var startedWindow: Int?
@@ -336,11 +495,10 @@ private final class FakeStream: CaptureStream {
 
     var now: Double { world.steady }
 
-    func start(windowID: Int, _ permit: CapturePermit) async throws -> PixelSize {
+    func start(windowID: Int, _ permit: CapturePermit) async throws {
         startedWindow = windowID
         startedAt = now
         if startFails { throw StreamFailed() }
-        return native
     }
 
     func reset() { since = now }
@@ -348,13 +506,15 @@ private final class FakeStream: CaptureStream {
     func stop() -> [CapturedFrame] {
         stops += 1
         if let frames { return frames }
-        let made = stride(from: since + interval / 2, to: now, by: interval).map { frame(at: $0, latency: latency) }
+        let made = stride(from: since + interval / 2, to: now, by: interval)
+            .map { frame(at: $0, latency: latency, size: frameSize) }
         frames = made
         return made
     }
 
-    func save(first: URL, last: URL) throws -> Bool {
-        saved = [first, last]
+    func save(_ frame: KeptFrame, to url: URL) throws -> Bool {
+        if failingSaves.contains(frame) { throw StreamFailed() }
+        saved.append(url)
         return true
     }
 }
@@ -376,6 +536,7 @@ private struct Captured {
     let world: World
     let stream: FakeStream
     let records: [Record]
+    let said: [String]
 
     /// The results of rows 13, 14 and 15.
     var results: [Bool?] {
@@ -387,7 +548,7 @@ private struct Captured {
 /// Starts a `capture` with a show that appears after 1 s, unless `script` says otherwise.
 @MainActor
 private func captured(
-    _ output: CaptureOutput = .window, showLayer: Int = 0, showStarts: Bool = true,
+    _ output: CaptureOutput = .window, showLayer: Int = 0, showStarts: Bool = true, scale: Double? = 1,
     script: @MainActor (World, FakeStream) -> Void = { _, _ in }
 ) async throws -> Captured {
     let world = World()
@@ -395,14 +556,15 @@ private func captured(
     let sink = FakeSink()
     if showStarts { world.at(1) { world.others.append(engineShow(layer: showLayer)) } }
     script(world, stream)
-    let session = try captureSession(world, output: output, sink: sink)
+    let said = Said()
+    let session = try captureSession(world, output: output, sink: sink, said: said)
     let permit = try permit()
     try await measure(session) {
         try await capture(
             $0, engine: .keynote, enginePID: enginePID, level: 5001, permit: permit, stream: stream,
-            framesIn: framesDirectory)
+            scale: scale, framesIn: framesDirectory)
     }
-    return Captured(world: world, stream: stream, records: sink.records)
+    return Captured(world: world, stream: stream, records: sink.records, said: said.all)
 }
 
 @MainActor
@@ -449,6 +611,51 @@ func aWholeRunGivesThreeResultsAndTwoFrames(output: CaptureOutput) async throws 
         world.others.append(
             Window(id: 60, pid: 700, layer: 6000, bounds: CGRect(x: 0, y: 0, width: 2560, height: 25), alpha: 1))
     }
+    #expect(run.results == [true, true, true])
+}
+
+@MainActor
+@Test func theOwnerIsToldToKeepTheVideoPlayingBeforeHeStartsTheShow() async throws {
+    let run = try await captured()
+    let video = try #require(run.said.firstIndex { $0.contains("at least 40 s") })
+    let start = try #require(run.said.firstIndex { $0.contains("show now") })
+    #expect(video < start)
+}
+
+/// The window list says 2560 × 1440 points: at 2 pixels a point, frames of 2560 × 1440 are half of it.
+@MainActor
+@Test(arguments: [(1.0, true), (2.0, false)])
+func row15ComparesWithTheWindowListAndTheDisplayScale(scale: Double, passes: Bool) async throws {
+    let run = try await captured(scale: scale)
+    #expect(run.results[2] == passes)
+    let numbers = run.records.first { $0.row == "15K" && $0.tool != nil }?.numbers
+    #expect(numbers?["nativeWidth"] == 2560 * scale)
+    #expect(numbers?["width"] == 2560)
+}
+
+@MainActor
+@Test func row15IsNotMeasuredWithoutTheDisplayScale() async throws {
+    let run = try await captured(scale: nil)
+    #expect(run.results == [true, true, nil])
+}
+
+@MainActor
+@Test func aLayerFailureLeavesTheLatencyUnmeasured() async throws {
+    let run = try await captured { _, stream in
+        stream.layerFailures = LayerFailures(count: 2, first: "renderer error -1")
+    }
+    #expect(run.results == [true, nil, true])
+    #expect(run.note("14K") == "not measured: the display layer failed 2 times, first: renderer error -1")
+}
+
+@MainActor
+@Test(arguments: [(KeptFrame.first, "run-1-last.png"), (.last, "run-1-first.png")])
+func aFrameThatWasSavedIsNamedWhenTheOtherFails(failing: KeptFrame, written: String) async throws {
+    let run = try await captured { _, stream in stream.failingSaves = [failing] }
+    #expect(run.stream.saved.map(\.lastPathComponent) == [written])
+    #expect(run.said.contains("Saved \(written) in runs/."))
+    #expect(run.said.contains { $0.hasPrefix("Delete the .png files in runs/") })
+    #expect(run.note("15K") == "1 of 2 frames saved")
     #expect(run.results == [true, true, true])
 }
 
@@ -524,7 +731,7 @@ func aRunCutShortInTheTwentySecondsHasNoResult(interruption: Interruption) async
         try await measure(session) {
             try await capture(
                 $0, engine: .keynote, enginePID: enginePID, level: 5001, permit: permit, stream: stream,
-                framesIn: framesDirectory)
+                scale: 1, framesIn: framesDirectory)
         }
     }
     #expect(world.count("front") == 0)

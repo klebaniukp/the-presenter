@@ -14,6 +14,27 @@ struct ScreenPermission: CapturePermission {
     func request() { _ = CGRequestScreenCaptureAccess() }
 }
 
+/// Pixels per point of the display, from its current mode: independent of ScreenCaptureKit.
+func pixelScale(of display: UInt32) -> Double? {
+    guard let mode = CGDisplayCopyDisplayMode(display), mode.width > 0 else { return nil }
+    return Double(mode.pixelWidth) / Double(mode.width)
+}
+
+/// The display layer's renderer, as `FrameLog` sees it.
+private struct RendererLayer: FrameLayer {
+    /// Safe off the main thread, says its header. `FrameLog` calls it from one thread at a time.
+    let renderer: AVSampleBufferVideoRenderer
+
+    var failure: String? {
+        guard renderer.status == .failed || renderer.requiresFlushToResumeDecoding else { return nil }
+        guard let error = renderer.error as NSError? else { return "it asks to be flushed" }
+        return "renderer error \(error.code)"
+    }
+
+    func enqueue(_ frame: CMSampleBuffer) { renderer.enqueue(frame) }
+    func flush() { renderer.flush() }
+}
+
 /// Shows the captured frames.
 final class PictureView: NSView {
     let frames = AVSampleBufferDisplayLayer()
@@ -50,10 +71,21 @@ final class ScreenStream: NSObject, CaptureStream {
     private let receiver: FrameReceiver
     private var stream: SCStream?
     private var link: CADisplayLink?
+    private var decodeFailures: (any NSObjectProtocol)?
 
     init(picture: PictureView) {
         self.picture = picture
-        receiver = FrameReceiver(renderer: picture.frames.sampleBufferRenderer)
+        let renderer = picture.frames.sampleBufferRenderer
+        let log = FrameLog(layer: RendererLayer(renderer: renderer), say: { print($0) })
+        receiver = FrameReceiver(log: log)
+        super.init()
+        // A frame can fail after `enqueue` has returned. `@Sendable`: posted from any thread.
+        decodeFailures = NotificationCenter.default.addObserver(
+            forName: AVSampleBufferVideoRenderer.didFailToDecodeNotification, object: renderer, queue: nil
+        ) { @Sendable note in
+            let error = note.userInfo?[AVSampleBufferVideoRenderer.didFailToDecodeNotificationErrorKey]
+            log.failed("decode error \((error as? NSError)?.code ?? 0)")
+        }
     }
 
     /// The clock of `displayTime` once converted, and of the display link.
@@ -61,7 +93,9 @@ final class ScreenStream: NSObject, CaptureStream {
 
     var failure: String? { receiver.failure }
 
-    func start(windowID: Int, _ permit: CapturePermit) async throws -> PixelSize {
+    var layerFailures: LayerFailures { receiver.log.failures }
+
+    func start(windowID: Int, _ permit: CapturePermit) async throws {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let window = content.windows.first(where: { Int($0.windowID) == windowID }) else {
@@ -70,6 +104,7 @@ final class ScreenStream: NSObject, CaptureStream {
             // One window only, so our own picture cannot be in it.
             let filter = SCContentFilter(desktopIndependentWindow: window)
             let scale = Double(filter.pointPixelScale)
+            // What the stream is asked for. Row 15 does not compare with this.
             let native = PixelSize(
                 width: Int((filter.contentRect.width * scale).rounded()),
                 height: Int((filter.contentRect.height * scale).rounded()))
@@ -94,7 +129,6 @@ final class ScreenStream: NSObject, CaptureStream {
             link.add(to: .main, forMode: .common)
             self.link = link
             try await stream.startCapture()
-            return native
         } catch let error as CaptureError {
             stop()
             throw error
@@ -104,7 +138,7 @@ final class ScreenStream: NSObject, CaptureStream {
         }
     }
 
-    @objc private func tick(_ link: CADisplayLink) { receiver.presented(at: link.targetTimestamp) }
+    @objc private func tick(_ link: CADisplayLink) { receiver.log.presented(at: link.targetTimestamp) }
 
     func reset() { receiver.reset() }
 
@@ -115,13 +149,15 @@ final class ScreenStream: NSObject, CaptureStream {
         // `@Sendable`: the handler runs off the main thread.
         stream?.stopCapture { @Sendable _ in }
         stream = nil
-        return receiver.close()
+        let frames = receiver.log.close()
+        if let decodeFailures { NotificationCenter.default.removeObserver(decodeFailures) }
+        decodeFailures = nil
+        return frames
     }
 
-    func save(first: URL, last: URL) throws -> Bool {
-        guard let pictures = receiver.pictures() else { return false }
-        try write(pictures.first, to: first)
-        try write(pictures.last, to: last)
+    func save(_ frame: KeptFrame, to url: URL) throws -> Bool {
+        guard let pixels = receiver.picture(frame) else { return false }
+        try write(pixels, to: url)
         return true
     }
 
@@ -157,24 +193,19 @@ private struct Pixels {
     }
 }
 
-/// Gets the frames on the capture queue, hands them to the display layer and keeps their times.
+/// Gets the frames on the capture queue, passes them to the log and keeps two pictures.
 ///
 /// Unchecked: everything that changes is only touched under `lock`.
 private final class FrameReceiver: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
-    /// Safe off the main thread, says its header.
-    private let renderer: AVSampleBufferVideoRenderer
+    let log: FrameLog<RendererLayer>
     private let timebase: mach_timebase_info_data_t
     private let lock = NSLock()
-    private var frames: [CapturedFrame] = []
-    /// Frames handed to the layer since the last display-link tick.
-    private var waiting: [(index: Int, shown: Double)] = []
     private var first: Pixels?
     private var latest: CVPixelBuffer?
-    private var closed = false
     private var stopped: String?
 
-    init(renderer: AVSampleBufferVideoRenderer) {
-        self.renderer = renderer
+    init(log: FrameLog<RendererLayer>) {
+        self.log = log
         var timebase = mach_timebase_info_data_t()
         mach_timebase_info(&timebase)
         self.timebase = timebase
@@ -195,60 +226,32 @@ private final class FrameReceiver: NSObject, SCStreamOutput, SCStreamDelegate, @
             let info = attachments.first,
             let status = (info[.status] as? Int).flatMap(SCFrameStatus.init(rawValue:))
         else { return }
-        guard status == .complete, let buffer = sample.imageBuffer else {
-            lock.withLock { if !closed { frames.append(CapturedFrame(complete: false, received: received)) } }
-            return
-        }
+        guard status == .complete, let buffer = sample.imageBuffer else { return log.idle(received: received) }
         let shown = (info[.displayTime] as? UInt64).map {
             machSeconds($0, numerator: timebase.numer, denominator: timebase.denom)
         }
 
         if !sample.sampleAttachments.isEmpty { sample.sampleAttachments[0][.displayImmediately] = true }
-        if renderer.status == .failed { renderer.flush() }
-        renderer.enqueue(sample)
-
         let size = PixelSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
         // Copied outside the lock; only this queue sets `first`.
-        let copy = lock.withLock { first == nil && !closed } ? Pixels(buffer) : nil
+        let copy = lock.withLock { first == nil } ? Pixels(buffer) : nil
         lock.withLock {
-            guard !closed else { return }
-            if let shown { waiting.append((frames.count, shown)) }
-            frames.append(CapturedFrame(complete: true, received: received, size: size))
+            guard log.receive(sample, received: received, shown: shown, size: size) else { return }
             if let copy { first = copy }
             latest = buffer
         }
     }
 
-    /// The display-link tick after the frames were handed over puts them on the display, at `time`.
-    func presented(at time: Double) {
-        lock.withLock {
-            for (index, shown) in waiting {
-                frames[index].timing = FrameTiming(shown: shown, received: frames[index].received, presented: time)
-            }
-            waiting.removeAll()
-        }
-    }
-
     func reset() {
         lock.withLock {
-            frames.removeAll()
-            waiting.removeAll()
+            log.reset()
             first = nil
             latest = nil
         }
     }
 
-    /// Nothing is added from now on.
-    func close() -> [CapturedFrame] {
-        lock.withLock {
-            closed = true
-            return frames
-        }
-    }
-
-    func pictures() -> (first: Pixels, last: Pixels)? {
+    func picture(_ frame: KeptFrame) -> Pixels? {
         let (first, latest) = lock.withLock { (self.first, self.latest) }
-        guard let first, let last = latest.flatMap(Pixels.init) else { return nil }
-        return (first, last)
+        return frame == .first ? first : latest.flatMap(Pixels.init)
     }
 }

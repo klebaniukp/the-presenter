@@ -120,3 +120,73 @@ Frames are otherwise held in memory only (one copy of the first, a reference to 
 - That holding the latest buffer does not stall a stream of queue depth 4, or let its content be reused before saving.
 - That the mouse pointer or a system overlay over the picture is not listed as a window above it. If it is, row 14 is "not measured": keep the pointer off the picture.
 - A `--seconds` below about 22 cuts every capture short; the default is 60.
+
+## Fix round (capture review)
+
+2026-12-22. Findings 1, 2, 3, 5 and 6 of `review-capture.md` are fixed, not committed. Finding 4 is untouched. The hard rules held: no window shown, nothing launched, no permission request, no `SCStream`, `SCShareableContent` or `SCContentFilter`.
+
+**Retraction.** The first round's code, and the test `row14ComparesTheMedianWithItsLimit`, let one timed frame record row 14 as `works`; frames our layer had rejected counted as presented. Both were wrong (review findings 1 and 2).
+
+### What changed
+
+| # | Change |
+|---|---|
+| 1 | Row 14 needs **150 timed frames**, else "not measured". 150 is half of what a 15 fps clip gives in the 20 s (300), so dropped or untimed frames do not push a playing video below it; a stream that nearly stalls (a few frames a second or fewer) stays far under. `timedFrames` is in the row's numbers in every case |
+| 2 | Frame times moved to the kit (`CaptureFrameLog.swift`, new), behind a `FrameLayer` protocol, so that it can be tested. The layer is checked before and after `enqueue`, before stamping and at the end; the decode notification is observed. A failed frame gets no time; the layer is flushed; the first failure is printed; any failure makes row 14 "not measured", with count and first reason in the note |
+| 3 | `capture` says before "Start the show" that the video must keep playing (40 s or a loop). Run sheet step 11 has one new line. Row 13's note, when it fails because no frame came at the end: "the picture stopped changing after N s (did the video end?)", N counted from the start of the measurement |
+| 5 | **First option chosen.** Row 15 compares the buffers' size (the size of the saved PNGs) with the show window's bounds from the window list times the display's pixels per point (`CGDisplayCopyDisplayMode`). The stream's own size is no longer returned. Scale unknown: "not measured" |
+| 6 | The two frames are saved one by one; each written file is named; the "delete the .png files" line is printed when a file was written or a write failed. Row 15's note says "1 of 2 frames saved" |
+
+`CaptureStream` changed accordingly: `start` returns nothing, `save(_:to:)` takes one frame, `layerFailures` is new. `WindowCommands.swift` passes the scale (one line).
+
+### How a renderer failure is reported
+
+| Fact | Label |
+|---|---|
+| `status == .failed` with `error`; `flush` is needed before it takes frames again | verified (header `AVSampleBufferVideoRenderer.h`) |
+| `requiresFlushToResumeDecoding` becomes true together with that status | verified (header) |
+| A failed decode posts `didFailToDecodeNotification` with the error | verified (header) |
+| "It is not possible to determine which sample buffers have been decoded": a late failure cannot be pinned to frames | verified (header) |
+| On a layer in no window, an undecodable H.264 frame posted the notification (-11800) and **`status` never became failed**, so the status checks alone would miss it | verified (run, scratch probe) |
+| The real `ScreenStream` counted that failure (`layerFailures` 1); with its report removed in the scratch copy, 0 | verified (run, scratch probe) |
+| Our frames are uncompressed pixel buffers; how the layer would fail on them, and whether it then sets the status or posts anything | reasoned; live only |
+| A failure that shows after the end of the run is not seen; a layer that draws nothing without reporting is not seen. The owner's look at the picture (row 13) is the check for that | reasoned |
+
+### Each fix reverted (each fails a test; each restored, checksum equal)
+
+| Revert | Failing tests |
+|---|---|
+| 1: no minimum of timed frames | `row14NeedsEnoughTimedFrames` |
+| 2: no check after `enqueue` | `aFrameTheLayerRejectsGetsNoPresentedTime` |
+| 2: no check before stamping | `aFailureFoundBeforeStampingLeavesTheFramesUntimed` |
+| 2: no check before the next frame | `aFailureFoundBeforeTheNextFrameIsCounted` |
+| 2: no check at the end | `aFailureAfterTheLastTickIsFoundAtTheEnd` |
+| 2: row 14 ignores failures | `row14IsNotMeasuredWhenTheLayerFailed`, `aLayerFailureLeavesTheLatencyUnmeasured` |
+| 2: the run drops the failures | `aLayerFailureLeavesTheLatencyUnmeasured` |
+| 3: no video line in the prompt | `theOwnerIsToldToKeepTheVideoPlayingBeforeHeStartsTheShow` |
+| 3: no stopped-picture note | `row13SaysWhenThePictureStopped` |
+| 5: native size taken from the frames | `row15ComparesWithTheWindowListAndTheDisplayScale`, `row15IsNotMeasuredWithoutTheDisplayScale` |
+| 6: reminder only when no write failed | `aFrameThatWasSavedIsNamedWhenTheOtherFails` |
+
+The check after `enqueue` changes no final number, because the next checkpoint finds the same failure; its test asserts that the failure is known at once.
+
+The `RendererLayer` adapter, the observer and `pixelScale` are in the executable, which `swift test` does not reach. The probe checked the observer (above) and `pixelScale` (2.0, equal to `backingScaleFactor` on the built-in display). The four mutations of the first round still fail their tests.
+
+### Checks
+
+| Check | Result |
+|---|---|
+| `swift build` after deleting `.build` | exit 0, 0 warnings |
+| `swift test`, twice | exit 0 both, 115 tests (101 before; 14 new functions), 0 warnings |
+| `--help` / `table` / `self-check` | exit 0 each; 49 lines `not run`, equal to `FINDINGS.md` (no row wording changed); `on-screen windows of this process: 0`; crashes end at once |
+| `scripts/test.sh` | exit 0, `All 6 packages passed` |
+| grep for home paths and UUIDs | only the made-up test UUID |
+| `git status` | the files above, this report and `spec.md`; `approval.md` and the untracked review files are not mine; no `runs/`; neither engine running |
+
+### Read-through lines that moved (`CaptureStream.swift`)
+
+Permission calls 12 and 14; `SCShareableContent` 100, filter 105, configuration 112, stream 123 and 124, `startCapture` 131, `stopCapture` 150, callbacks 216 and 221; PNG written at 164 to 175, from `save` at 158, called only at `CaptureRun.swift:123`. `prepareWindow`, `start` and `orderIn` are at `CaptureRun.swift:94`, `95` and `97`; what runs before them is unchanged. New observer registration at line 83 (no ScreenCaptureKit).
+
+### Not verified
+
+Everything live, as before. New: that the window list's bounds times the scale equals `contentRect × pointPixelScale` for a real show window (if ScreenCaptureKit's rectangle differs by a pixel or more, row 15 records `doesn't`; the numbers show both sizes).

@@ -131,48 +131,64 @@ public func pictureVisible(ours: Int, windows: [Window]) -> Bool {
 private let longestAllowedGap = 1.0
 /// A median outside this range means the two times are not on one clock.
 private let plausibleLatency = 0.0...5.0
+/// Row 14 is the tool's alone, so it needs this many timed frames: half of what a 15 fps clip gives in
+/// the 20 s (300), and far more than a stream that stalls or nearly stalls delivers.
+let fewestTimedFrames = 150
 
-/// The results of rows 13, 14 and 15, in that order. `hidden` counts the `samples` in which the picture
-/// was not visible; `native` is the show window's size in pixels.
+/// `native` is the show window's size in pixels, from the window list and the display's scale, not from
+/// the stream: the stream's buffers have the size it was configured with, whatever that is.
+/// `hidden` counts the `samples` in which the picture was not visible.
+/// Returns the results of rows 13, 14 and 15, in that order.
 public func captureOutcomes(
-    _ frames: [CapturedFrame], from start: Double, to end: Double, native: PixelSize, samples: Int, hidden: Int
+    _ frames: [CapturedFrame], from start: Double, to end: Double, native: PixelSize?, samples: Int, hidden: Int,
+    layerFailures: LayerFailures
 ) -> [Outcome] {
     let statistics = captureStatistics(frames, from: start, to: end)
+    let passes = statistics.longestGap <= longestAllowedGap
+    // ScreenCaptureKit sends a complete frame only when the picture changes.
+    let lastChange = frames.filter(\.complete).map(\.received).max() ?? start
     let delivery = Outcome(
-        statistics.longestGap <= longestAllowedGap,
+        passes,
         numbers: [
             "frames": Double(statistics.completeFrames), "framesPerSecond": statistics.framesPerSecond,
             "longestGapMs": statistics.longestGap * 1000,
-        ])
+        ],
+        note: !passes && end - lastChange > longestAllowedGap
+            ? "the picture stopped changing after \(Int((lastChange - start).rounded())) s (did the video end?)" : "")
 
-    // Frames nobody could see may never have been put on the display, so their times mean nothing.
-    let latency: Outcome
-    if samples == 0 || hidden > 0 {
-        latency = Outcome(
-            nil, numbers: ["samples": Double(samples), "hiddenSamples": Double(hidden)],
-            note: "not measured: the picture was not visible in every sample")
-    } else if let median = statistics.medianLatency, let p95 = statistics.p95Latency {
+    // Frames that never reached the display, or that nobody could see, have times that mean nothing.
+    var numbers = ["timedFrames": Double(statistics.timedFrames)]
+    var passed: Bool?
+    var note = ""
+    if layerFailures.count > 0 {
+        numbers["layerFailures"] = Double(layerFailures.count)
+        note =
+            "not measured: the display layer failed \(layerFailures.count) times, "
+            + "first: \(layerFailures.first ?? "unknown")"
+    } else if samples == 0 || hidden > 0 {
+        numbers["samples"] = Double(samples)
+        numbers["hiddenSamples"] = Double(hidden)
+        note = "not measured: the picture was not visible in every sample"
+    } else if statistics.timedFrames >= fewestTimedFrames, let median = statistics.medianLatency,
+        let p95 = statistics.p95Latency
+    {
+        numbers[Record.medianMsKey] = median * 1000
         if plausibleLatency.contains(median) {
-            latency = Outcome(
-                median * 1000 <= latencyLimitMs,
-                numbers: [
-                    Record.medianMsKey: median * 1000, "p95Ms": p95 * 1000,
-                    "timedFrames": Double(statistics.timedFrames),
-                ])
+            numbers["p95Ms"] = p95 * 1000
+            passed = median * 1000 <= latencyLimitMs
         } else {
-            latency = Outcome(
-                nil, numbers: [Record.medianMsKey: median * 1000],
-                note: "not measured: the frame times do not fit one clock")
+            note = "not measured: the frame times do not fit one clock"
         }
     } else {
-        latency = Outcome(nil, note: "not measured: no frame was timed")
+        note = "not measured: \(statistics.timedFrames) frames were timed, fewer than \(fewestTimedFrames)"
     }
+    let latency = Outcome(passed, numbers: numbers, note: note)
 
     let sizes = frames.compactMap { $0.complete ? $0.size : nil }
     let quality: Outcome
     if sizes.isEmpty {
         quality = Outcome(nil, note: "not measured: no complete frame")
-    } else {
+    } else if let native {
         let wrong = sizes.first { $0 != native }
         let shown = wrong ?? native
         quality = Outcome(
@@ -181,6 +197,8 @@ public func captureOutcomes(
                 "width": Double(shown.width), "height": Double(shown.height),
                 "nativeWidth": Double(native.width), "nativeHeight": Double(native.height),
             ])
+    } else {
+        quality = Outcome(nil, note: "not measured: the display's pixel scale is unknown")
     }
     return [delivery, latency, quality]
 }
