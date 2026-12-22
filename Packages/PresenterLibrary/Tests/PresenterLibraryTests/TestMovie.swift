@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreGraphics
 import Foundation
+import VideoToolbox
 
 /// Makes small clips in a folder the test gives and removes. A trimmed copy of `TestMovie` of `PresenterPlayers`,
 /// whose frames need no colours of their own here.
@@ -18,10 +19,15 @@ struct TestMovie {
         let url = folder.appendingPathComponent("\(UUID().uuidString).\(layout == .fragmentedMP4 ? "mp4" : "mov")")
         let writer = try AVAssetWriter(outputURL: url, fileType: layout == .fragmentedMP4 ? .mp4 : .mov)
         writer.shouldOptimizeForNetworkUse = layout == .indexFirst
-        if layout == .fragmentedMP4 { writer.movieFragmentInterval = CMTime(value: 1, timescale: 5) }
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: codec, AVVideoWidthKey: side, AVVideoHeightKey: side,
-        ])
+        var settings: [String: Any] = [AVVideoCodecKey: codec, AVVideoWidthKey: side, AVVideoHeightKey: side]
+        if layout == .fragmentedMP4 {
+            writer.movieFragmentInterval = CMTime(value: 1, timescale: 5)
+            // With the hardware encoder, writing fragments fails now and then (error -16341) while anything else on
+            // the Mac encodes: another test, a HEIC picture, another process. The software encoder does not.
+            settings[AVVideoEncoderSpecificationKey] =
+                [kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: false]
+        }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         input.expectsMediaDataInRealTime = false
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
         writer.add(input)
