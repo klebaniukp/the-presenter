@@ -326,26 +326,50 @@ private func revealRun(_ method: RevealMethod, cycles: Int = 3, in world: World)
 @MainActor
 @Test(arguments: RevealMethod.allCases)
 func revealing(method: RevealMethod) async throws {
-    let world = World()
-    world.others.append(engineShow(layer: 1000))
+    let world = worldWithShow(layer: 1000)
     let record = try await revealRun(method, in: world)
     #expect(record.tool == true)
     #expect(record.numbers["cycles"] == 3)
     #expect(world.count("front") == (method == .order ? 3 : 1))
 
-    let behind = World()
-    behind.others.append(engineShow(layer: 2000))
-    #expect(try await revealRun(method, in: behind).tool == false)
+    #expect(try await revealRun(method, in: worldWithShow(layer: 2000)).tool == false)
 
-    let vanished = World()
-    vanished.others.append(engineShow(layer: 1000))
-    vanished.at(2) { removeEngine(vanished) }
+    let vanished = worldWithShow(layer: 1000)
+    vanished.at(3) { removeEngine(vanished) }
     let lost = try await revealRun(method, in: vanished)
     #expect(lost.tool == nil)
     #expect(lost.note == "not measured: the show disappeared")
 
-    let cut = World()
-    cut.others.append(engineShow(layer: 1000))
-    cut.at(2) { cut.doubleClick?() }
-    #expect(try await revealRun(method, in: cut).tool == nil)
+    let cut = worldWithShow(layer: 1000)
+    cut.at(3) { cut.doubleClick?() }
+    let short = try await revealRun(method, in: cut)
+    #expect(short.tool == nil)
+    #expect(short.note == "not measured: ended by mouse")
+}
+
+/// Covers the whole target from the start: a maximised editor or a show that is already running.
+private let alreadyThere = engineShow(layer: 0, id: 40)
+
+@MainActor
+@Test(arguments: RevealMethod.allCases)
+func revealAcceptsOnlyAShowStartedAfterwards(method: RevealMethod) async throws {
+    let noShow = World()
+    noShow.others.append(alreadyThere)
+    let nothing = try await revealRun(method, in: noShow)
+    #expect(nothing.tool == nil)
+    #expect(nothing.note == "not measured: no show appeared")
+    #expect(abs(noShow.time - 60) < 0.2)
+    #expect(noShow.window == nil)
+
+    let started = worldWithShow(layer: 1000)
+    started.others.append(alreadyThere)
+    #expect(try await revealRun(method, in: started).tool == true)
+    #expect(started.time > 1)
+
+    let ended = worldWithShow(layer: 1000)
+    ended.others.append(alreadyThere)
+    ended.at(3) { ended.others.removeAll { $0.id == 50 } }
+    let lost = try await revealRun(method, in: ended)
+    #expect(lost.tool == nil)
+    #expect(lost.note == "not measured: the show disappeared")
 }

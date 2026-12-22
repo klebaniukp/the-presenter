@@ -123,3 +123,26 @@ Everything live: that the hot key and double-click arrive while another app is i
 - The forced exit logs on another thread for at most 0.25 s, because the main thread may be stuck inside the log.
 - `safety --exit stuck` blocks for the limit plus 10 s, not for ever, so a broken watchdog would still end in a normal close.
 - SIGSTOP and SIGKILL cannot be handled. A stopped process would keep its window until it is continued or killed.
+
+## Round 2 (2026-12-22): spec change C9
+
+Status: done, not committed. The hard rules held: no window shown, nothing launched, no prompt. This round replaces two statements above: "reveal starts with the show running" (spec point 3) and the `reveal` line numbers.
+
+- `Measurements.swift`: `reveal` takes a baseline first, asks the owner to start the show, waits up to 60 s, and uses the same baseline for every later check. A show that was already running is never accepted. Without a show the run is "not measured" and no window is made.
+- C8: the behaviour of `ladder` and `cover` already matched. Only `cover`'s prompt lacked the spec's sentence "If it is running already, end it and start it again"; all three commands now share that text.
+- `Arguments.swift`: help text of `reveal`.
+- `MeasurementTests.swift`: `revealing` (3 cases) starts the show after the command; new `revealAcceptsOnlyAShowStartedAfterwards` (3 cases) covers a maximised editor without a show, the editor plus a new show, and a show that ends while the editor still covers the target.
+- `Exits.swift`, `SystemExits.swift`, `Placement.swift` and `OutputSession.swift` are untouched. `spec.md` shows as modified; that change is not mine.
+- The callers of `orderIn()` in `Measurements.swift` are now at lines 101, 122, 295, 352, 442, 446 (`safety`, `pin`, `ladder`, `cover`, `reveal` twice). What runs before them is unchanged.
+
+| Check | Result |
+|---|---|
+| `swift build` after deleting `.build` | exit 0, 0 warnings |
+| `swift test`, twice | exit 0 both, 66 tests |
+| Mutation: `reveal` without a baseline, so a running show is accepted | exit 1, the new test fails for all 3 methods; restored byte-identical |
+| Mutation: only the later checks without the baseline | exit 1, the same test; restored byte-identical |
+| `--help` / `table` / `self-check` | exit 0 each; 49 lines `not run`, equal to `FINDINGS.md`; `on-screen windows of this process: 0` |
+| `scripts/test.sh` | exit 0, `All 6 packages passed` |
+| grep for home paths and UUIDs | only the made-up test UUID |
+
+Not verified: the live behaviour, as before. If the editor already covers the target and the engine reuses that window for the show, no show is found; the spec accepts this.

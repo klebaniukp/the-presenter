@@ -217,6 +217,11 @@ public enum ShowSearch: Equatable, Sendable {
 /// Seconds to wait for the owner to start the show.
 private let showPatience = 60.0
 
+/// A show that is running already is in the baseline, like a maximised editor, and is never found.
+private func startRequest(_ engine: Engine) -> String {
+    "Start the \(engine.name) show now. If it is running already, end it and start it again."
+}
+
 @MainActor
 public func waitForShow(
     _ session: OutputSession, engine: Engine, enginePID: Int, baseline: [Window]
@@ -260,7 +265,7 @@ public func climb(
     let run = session.run
     let (showRow, curtainRow) = (engine.row(8), engine.row(9))
     let baseline = session.desktop.windows()
-    run.say("Start the \(engine.name) show now. If it is running already, end it and start it again.")
+    run.say(startRequest(engine))
 
     let show: Window
     switch await waitForShow(session, engine: engine, enginePID: enginePID, baseline: baseline) {
@@ -346,7 +351,7 @@ public func cover(_ session: OutputSession, engine: Engine, enginePID: Int, leve
     try session.prepareWindow(level: level)
     session.orderIn()
     let start = session.clock.steady
-    run.say("Curtain up. Start the \(engine.name) show now; wait until you are asked to end it.")
+    run.say("Curtain up. \(startRequest(engine)) Then wait until you are asked to end it.")
 
     var samples: [Stacking] = []
     var aboveSince: Double?
@@ -421,12 +426,12 @@ public func reveal(
 ) async throws {
     let run = session.run
     let row = engine.row(10)
-    // The show is running already, so there is no baseline to compare with.
-    run.say("Looking for the running \(engine.name) show.")
-    switch await waitForShow(session, engine: engine, enginePID: enginePID, baseline: []) {
+    let baseline = session.desktop.windows()
+    run.say(startRequest(engine))
+    switch await waitForShow(session, engine: engine, enginePID: enginePID, baseline: baseline) {
     case .found(let show): run.say("Show found: layer \(show.layer), \(described(show.bounds)).")
     case .elsewhere: return try notMeasured(session, row, "the show is on another display")
-    case .none: return try notMeasured(session, row, "no show found")
+    case .none: return try notMeasured(session, row, "no show appeared")
     case .interrupted: return
     }
 
@@ -448,7 +453,7 @@ public func reveal(
     func look(shown: Bool, after seconds: Double) async -> Look {
         guard await session.pause(seconds) else { return .closed }
         let windows = session.desktop.windows()
-        guard showWindow(enginePID: enginePID, on: session.startDisplay, baseline: [], now: windows) != nil else {
+        guard showWindow(enginePID: enginePID, on: session.startDisplay, baseline: baseline, now: windows) != nil else {
             return .lost("the show disappeared")
         }
         guard case .show = session.current else { return .lost("the display went away") }

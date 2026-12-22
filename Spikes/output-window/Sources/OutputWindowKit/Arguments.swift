@@ -32,7 +32,7 @@ public let usage = """
                                       wait for the show, then find the level that covers it (rows 8, 9)
       cover --engine E --level L      curtain first, then you start and end the show (row 11)
       reveal --engine E --level L --method order|alpha|fade [--cycles 10]
-                                      hide and show the curtain over the running show (row 10)
+                                      wait for the show, then hide and show the curtain over it (row 10)
       note <row> [--run <id>] yes|no ["text"]
                                       record what you saw in a run of a row; the latest, unless --run
                                       names another. Rows 8K and 8P also need --space own|shared|unsure
