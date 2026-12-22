@@ -48,6 +48,13 @@ public struct ResumePoint: Codable, Equatable, Sendable {
     public var slide: Int
 }
 
+/// A deck that was on stage or starting when the last run ended. Saved until a deck starts or it is dismissed.
+public struct Interruption: Codable, Equatable, Sendable {
+    public var point: ResumePoint
+    public var savedAt: Double // seconds since 1970: the last save of the run that ended
+    public var wasStarting: Bool // still behind the curtain at that save
+}
+
 public struct PreloadSlot: Codable, Equatable, Sendable {
     public var itemID: ItemID
     public var libraryPath: String // kept for the saved file's format
@@ -60,6 +67,7 @@ public struct ShowState: Codable, Equatable, Sendable {
     public internal(set) var cover: Cover = .none
     public internal(set) var queueAnchor: ItemID? // last queue item started, unless cancelled unseen; nil: before the first
     public internal(set) var lastPresented: ResumePoint?
+    public internal(set) var interruption: Interruption? // set by restoring only; never while a deck is on
     public internal(set) var preload: PreloadSlot?
     var lastToken: UInt64 = 0
 

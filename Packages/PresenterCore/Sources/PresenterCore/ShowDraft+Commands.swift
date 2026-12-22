@@ -20,6 +20,9 @@ extension ShowDraft {
             go(source, item, slide: max(1, slide))
         case .freeze: toggleFreeze()
         case .confirmEnd: confirmEnd()
+        case .dismissResume:
+            if state.interruption == nil { return ignore(.unavailable) }
+            state.interruption = nil
         }
     }
 
@@ -33,6 +36,7 @@ extension ShowDraft {
         if let loop = state.show.loop, loop.id == id { return (.loop, loop) }
         if let situational = state.show.situational, situational.id == id { return (.situational, situational) }
         if let playback = state.playback, playback.item.id == id { return (playback.source, playback.item) }
+        if let resume = state.interruption?.point, resume.item.id == id { return (.item, resume.item) }
         if let resume = state.lastPresented, resume.item.id == id { return (.item, resume.item) }
         return nil
     }
