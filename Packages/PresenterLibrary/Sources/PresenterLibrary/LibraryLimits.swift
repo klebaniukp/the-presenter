@@ -35,6 +35,13 @@ struct LibraryLimits: Sendable {
     var xmlTotalBytes = 512 * megabyte
     var xmlElements = 5_000_000 // per part
     var xmlDepth = 256
+    var xmlAttributes = 1_000 // in one tag: the parser's time grows with their square
+    var xmlNamespaces = 1_000 // declarations in scope: the parser searches them one by one
+    var xmlAttributeBytes = 1_000_000 // one value
+    var relationships = 100_000 // in one deck
+    var videosPerSlide = 100 // more are not listed
+    var fonts = 1_000 // different names, of the runs and of the embedded fonts each
+    var fontNameBytes = 200 // a longer name is left out
     var embeddedVideoBytes = 4 * gigabyte // each
     var unpackedBytes = 20 * gigabyte // declared by the archive: refused above this
     var unpackedRatioBytes = gigabyte // or above this and `unpackedRatio` times the file
@@ -49,4 +56,13 @@ struct LibraryLimits: Sendable {
     var softwareVideoSize = CGSize(width: 1920, height: 1080) // the same without a hardware decoder
     var videoFrameRate: Float = 60.5 // over 60 a second, with room for rounding
     var soundLeadSeconds = 0.1 // sound before the first picture, which the player leaves out
+
+    // Slides, their safe-mode copies and thumbnails.
+    var safeSide = 3840 // longest side of a safe-mode picture
+    var safeQuality = 0.9 // JPEG
+    var thumbnailSide = 480
+    var thumbnailQuality = 0.8
+    var slowPageSeconds: TimeInterval = 2 // over this a slide is slow to draw
+    var widePageRatio = 2.3 // width to height, from which a page may hold speaker notes beside the slide
+    var whiteLevel: UInt8 = 250 // red, green and blue from here up count as white
 }
