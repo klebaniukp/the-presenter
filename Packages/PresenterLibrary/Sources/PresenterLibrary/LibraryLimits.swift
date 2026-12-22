@@ -27,6 +27,10 @@ package struct LibraryLimits: Sendable {
     var progressInterval: TimeInterval = 0.25 // between two progress changes of an entry
     var closeSeconds: TimeInterval = 2
 
+    // The video, sound and scripts inside a PDF.
+    var pdfAnnotations = 100_000 // looked at in one file, counting repeats: about 0.1 s
+    var pdfScanSeconds: TimeInterval = 10
+
     // PPTX.
     package var pptxSeconds: TimeInterval = 60 // all checks without the embedded videos
     var zipEntries = 20_000

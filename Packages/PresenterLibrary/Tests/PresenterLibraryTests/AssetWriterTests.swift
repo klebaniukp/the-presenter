@@ -152,9 +152,10 @@ struct Bench {
     }
 
     /// Pages given as their dictionaries' entries, and objects after them, for what no writer makes.
-    func rawPDF(_ name: String = "raw.pdf", pages: [String], objects: [String] = []) throws -> URL {
+    func rawPDF(_ name: String = "raw.pdf", pages: [String], objects: [String] = [],
+                catalog: String = "") throws -> URL {
         let kids = pages.indices.map { "\($0 + 3) 0 R" }.joined(separator: " ")
-        let all = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [\(kids)] /Count \(pages.count) >>"]
+        let all = ["<< /Type /Catalog /Pages 2 0 R \(catalog) >>", "<< /Type /Pages /Kids [\(kids)] /Count \(pages.count) >>"]
             + pages.map { "<< /Type /Page /Parent 2 0 R \($0) >>" } + objects
         var text = "%PDF-1.4\n"
         var table = "xref\n0 \(all.count + 1)\n0000000000 65535 f \n"
