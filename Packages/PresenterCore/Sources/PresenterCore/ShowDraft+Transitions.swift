@@ -7,15 +7,24 @@ extension ShowDraft {
     /// The only way new content is started. Always arms a timeout, so a transition cannot stick.
     mutating func begin(_ source: ContentSource, _ item: Item, slide: Int = 1, mode: PlaybackMode = .primary) {
         let from = state.phase
+        var anchorBefore = state.queueAnchor
+        // Another start of an item that is still starting (safe mode, another slide): still unseen.
+        if case .transitioning(let transition) = state.content, transition.to.source == source, transition.to.item.id == item.id {
+            anchorBefore = transition.anchorBefore
+        }
         effects.append(.showCurtain(.asSeen))
         releaseContent()
         var start = max(1, slide)
         if mode == .safeMode, let count = item.safeMode?.slideCount { start = max(1, min(start, count)) }
         let id = PlaybackID(nextToken())
         let playback = Playback(id: id, source: source, item: item, mode: mode, position: Position(slide: start))
-        state.content = .transitioning(Transition(from: from, to: playback))
+        state.content = .transitioning(Transition(from: from, to: playback, anchorBefore: anchorBefore))
         if source == .item, state.show.queue.contains(where: { $0.id == item.id }) { state.queueAnchor = item.id }
-        if state.preload?.itemID == item.id { state.preload = nil }
+        if let held = state.preload, held.itemID == item.id {
+            // Prepared from a file that has been replaced since: `start` must not use it.
+            if held.libraryPath != item.libraryPath { effects.append(.cancelPreload(held.itemID)) }
+            state.preload = nil
+        }
         effects.append(.start(PlaybackRequest(id: id, item: item, mode: mode, slide: start, loops: source != .item)))
         effects.append(.startTimer(.transition(id), seconds: state.show.settings.transitionTimeoutSeconds))
     }
@@ -77,6 +86,17 @@ extension ShowDraft {
             playback.endGuard = nil
             state.content = .showing(playback)
         }
+    }
+
+    /// Moves the deck on stage somewhere else. It is no longer at its end, even before the player reports the
+    /// new position: a Next that arrives first must not end the deck.
+    mutating func move(_ id: PlaybackID, _ command: PlayerCommand) {
+        disarmEndGuard()
+        if case .showing(var playback) = state.content {
+            playback.position.isAtEnd = false
+            state.content = .showing(playback)
+        }
+        effects.append(.send(id, command))
     }
 
     mutating func disarmEndGuard() {

@@ -25,4 +25,6 @@ public enum ShowEvent: Equatable, Sendable {
     case command(OperatorCommand)
     case player(PlaybackID, PlayerEvent)
     case timerFired(TimerID)
+    case showEdited(Show)
+    case preloadFailed(ItemID, reason: String)
 }

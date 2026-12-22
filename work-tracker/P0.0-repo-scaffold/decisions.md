@@ -6,7 +6,7 @@
 - 2026-12-22 · Keynote share about 1 deck in 15 · owner's answer. Note: `docs/discovery/04` says below about 10% a Windows stage with a Mac converter "is fine"; the owner still chose to build the Mac-native path · asked, user chose
 - 2026-12-22 · `work-tracker/` is committed and pushed in this project · owner: "you can push it to git" · asked, user chose
 - 2026-12-22 · Branch + small pull request per logical piece; Claude opens pull requests and never merges; follow-ups go to GitHub issues · owner's instruction · asked, user chose
-- 2026-12-22 · `the-presenter/` is its own git repository, not part of the parent `ventures` repository · the parent repository's `origin` pointed at the public the-presenter remote; a push from there would have published the private vault. The parent's configuration was left untouched · NOT asked, flagged to the user
+- 2026-12-22 · This project has its own git repository with only the project's files · keeps unrelated local files out of the public repository · NOT asked, flagged to the user
 - 2026-12-22 · Commits in this repository use the GitHub no-reply address (local `user.email` only) · the repository is public and the global git identity is a personal address · NOT asked, flagged to the user
 - 2026-12-22 · First commit (documents, rules, tracker; no code) goes directly to `main` · GitHub cannot open a pull request against an empty repository · NOT asked, flagged to the user
 - 2026-12-22 · No commit attribution lines · `.claude/rules/working-rules.md` · project rule
