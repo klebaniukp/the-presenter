@@ -66,13 +66,14 @@ private func randomShow(_ config: WalkConfig, _ random: inout SplitMix64) -> Sho
 
 private func randomCommand(_ random: inout SplitMix64) -> OperatorCommand {
     let id = random.chance(5) ? ItemID() : random.pick(pool).id
-    return switch Int.random(in: 0..<12, using: &random) {
+    return switch Int.random(in: 0..<13, using: &random) {
     case 0: .goLoop
     case 1: .goSituational
     case 2, 3, 4: .goNextInQueue
     case 5, 6: .goItem(id)
     case 7: .returnTo(id, slide: random.pick([-1, 0, 1, 4, 10, 99]))
     case 8, 9: .freeze
+    case 10: .dismissResume
     default: .confirmEnd
     }
 }
@@ -176,6 +177,11 @@ private struct Stage {
             // Without assets there is nothing to compare: that start is about to fail.
             let differs = loaded != nil && loaded != playback.item.playerInputs(for: playback.mode)
             try require(playback.isOutdated == differs, "outdated \(playback.isOutdated), the player differs \(differs)")
+        }
+        if new.playback?.source == .item { try require(new.interruption == nil, "a deck is on, yet one is pending") }
+        if new.interruption != old.interruption {
+            try require(new.interruption == nil, "a pending deck appeared or changed")
+            try require(event == .command(.dismissResume) || new.playback?.source == .item, "the pending deck was lost")
         }
         let queued = new.show.queue.map(\.id)
         if let anchor = new.queueAnchor { try require(queued.contains(anchor), "the anchor is not queued") }
@@ -291,9 +297,11 @@ private func probeLadder(_ state: ShowState, _ stage: Stage) throws {
 // MARK: - The walk
 
 /// What a step went through, so that a walk which stops reaching something fails instead of passing quietly.
-private func reached(_ event: ShowEvent, _ step: ShowStep) -> [String] {
+private func reached(_ event: ShowEvent, _ step: ShowStep, from old: ShowState) -> [String] {
     var tags = ["phase \(step.state.phase.rawValue)"]
     if step.state.playback?.mode == .safeMode { tags.append("safe mode") }
+    if step.state.interruption != nil { tags.append("pending on \(step.state.phase.rawValue)") }
+    if old.interruption != nil, step.state.playback?.source == .item { tags.append("pending ended by a deck") }
     if step.state.playback?.endGuard != nil { tags.append("guard open") }
     if step.state.content == .empty, step.state.lastToken > 0 { tags.append("emptied") }
     if case .showing(let playback) = step.state.content, playback.isOutdated { tags.append("outdated on stage") }
@@ -312,6 +320,7 @@ private func reached(_ event: ShowEvent, _ step: ShowStep) -> [String] {
     switch event {
     case .input(let action): if handled { tags.append("input \(action.rawValue)") }
     case .command(.confirmEnd): if handled { tags.append("confirmEnd") }
+    case .command(.dismissResume): if handled { tags.append("dismissResume") }
     case .command: break
     case .player: tags.append(handled ? "player event" : "stale or early player event")
     case .timerFired(.transition): tags.append(handled ? "start timeout" : "stale start timer")
@@ -326,7 +335,8 @@ private let alwaysReached: Set<String> = [
     "phase loop", "phase situational", "phase presenting", "phase transitioning", "phase black", "phase frozen",
     "safe mode", "emptied", "preload", "cancelPreload", "preload failed", "input next", "input previous",
     "input black", "player event", "stale or early player event", "start timeout", "stale start timer", "edit",
-    "outdated on stage", "restart by edit",
+    "outdated on stage", "restart by edit", "pending on loop", "pending on situational", "pending ended by a deck",
+    "dismissResume",
 ]
 
 @Test(arguments: configs)
@@ -335,13 +345,17 @@ func invariants(config: WalkConfig) {
     for seed in seeds {
         var random = SplitMix64(state: seed)
         var state = ShowState(show: randomShow(config, &random))
+        if random.chance(50) { // as after a restart
+            let point = ResumePoint(item: random.pick(decks), slide: 4)
+            state.interruption = Interruption(point: point, savedAt: 0, wasStarting: random.chance(50))
+        }
         var stage = Stage(cover: state.outputCover)
         for index in 0..<stepsPerWalk {
             let event = randomEvent(state, stage, config, &random)
             do {
                 let step = try stage.apply(event, to: state)
+                seen.formUnion(reached(event, step, from: state))
                 state = step.state
-                seen.formUnion(reached(event, step))
                 try probeLadder(state, stage)
             } catch {
                 let message = (error as? Violation)?.message ?? "\(error)"
