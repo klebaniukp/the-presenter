@@ -399,3 +399,16 @@ None blocks a start; each default is built.
 - macOS 14 and 15 (issue #2); a machine with no logged-in graphical session.
 - Overlay format against real PowerPoint exports (S6).
 - That engines fit `Player`: S2 and S3 live results are still open. The likely gap is `isAtEnd`, which the contract already allows to be unknown.
+
+## Changes after U2 and U3 (orchestrator, 2026-12-22)
+
+Confirmed as built; later units follow them.
+
+- **C1, `preload()` may arrive late.** The coordinator's preload task can get its turn after `start()` or `stop()`. On a playing player `preload()` is harmless (no reset); on a stopped one it throws `.stopped`. Applies to `VideoPlayer` (U6) too.
+- **C2, the 5 s deadline is not restarted by a press.** Otherwise a hung render stays hidden while someone keeps pressing. It restarts only when the renderer finishes another slide meanwhile, so a slide fails at the latest just under 10 s after its press.
+- **C3, commands between `start` and `started` are ignored**, and Next on a last slide that is still being prepared is ignored when looping too.
+- **C4, `preload()` throws if slide 1 is unreadable** unless the source sets `toleratesBadStartSlide`; a failed open is not retried.
+- **C5, `currentFrame()`** returns the slide without black bars; a black slide returns a 1 × 1 black image; nil means nothing was shown yet. It does not include overlay videos (U7 must compose them if the curtain needs them).
+- **C6, page sources are actors.** `render` is called once at a time; `notes` may arrive during a render. "Fails only if no image is readable" (safe mode) is decided in the source's `open`. Overlay rectangles have their origin at the bottom left; the manifest uses the top left.
+- **C7, logging.** The coordinator writes no log of its own; it forwards the core's `.log` effect to `StageOutput`.
+- **Known until M5 and M6:** if the factory returns nil for primary PowerPoint and Keynote, each upcoming deck of that kind shows a "preload failed: format not supported" notice (reasoned, not tested). U8 must say what the operator sees.
