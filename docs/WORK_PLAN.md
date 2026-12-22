@@ -18,10 +18,10 @@ Estimates assume one developer working with Claude Code. They are rough and will
 **Goal:** prove or disprove the risky assumptions before building the app. Each spike lives in `Spikes/<name>/`, is throwaway, and ends with a `FINDINGS.md` (setup, results, numbers, decision, impact on the plan).
 
 ### P0.0 Repo scaffold
-- [ ] Git repo, `.gitignore` for Xcode/Swift, this `docs/` folder, `CLAUDE.md`.
-- [ ] Xcode project (or XcodeGen `project.yml`) with the app target and empty local Swift packages listed in `CLAUDE.md`.
-- [ ] Hardened Runtime on, App Sandbox off, `NSAppleEventsUsageDescription` set, Apple Events entitlement.
-- [ ] CI-free for now; `swift test` runs for `PresenterCore`.
+- [x] Git repo, `.gitignore` for Xcode/Swift, this `docs/` folder, `CLAUDE.md`.
+- [x] Xcode project (or XcodeGen `project.yml`) with the app target and empty local Swift packages listed in `CLAUDE.md`.
+- [x] Hardened Runtime on, App Sandbox off, `NSAppleEventsUsageDescription` set, Apple Events entitlement.
+- [x] CI-free for now; `swift test` runs for `PresenterCore`.
 - **Done when:** app launches showing an empty window; `swift test` passes on an empty test.
 
 ### S1 Clicker capture (HID seize, USB + Bluetooth)
@@ -79,12 +79,12 @@ Estimates assume one developer working with Claude Code. They are rough and will
 **Goal:** run a real event: loop + situational + queue of PPTX/KEY/PDF/video decks, clicker that works regardless of focus, unified presenter view, crash recovery.
 
 ### M1 Core domain (`PresenterCore`, platform-neutral)
-- [ ] Models: `Item` (id, kind, source file, library path, safe-mode assets, preflight result), `Show` (loop, situational + armed flag, queue, per-item end-of-deck policy, global defaults).
-- [ ] `ShowController` state machine: `loop`, `situational`, `presenting(item, position)`, `transitioning(from,to)`, `black`, `frozen`.
-- [ ] Inputs: `next`, `previous`, `black`, operator commands (goLoop, goSituational, goNextInQueue, goItem(id), returnTo(item, slide), freeze), player events (`ended`, `failed`, `positionChanged`).
-- [ ] End-of-deck policies: nextInQueue → fallback; fallback = situational if armed else loop; hold; black; optional end guard (second Next or operator confirm within N seconds).
-- [ ] Preload policy: which item to preload next.
-- [ ] Persistence: show state serialised (Codable/JSON) on every transition.
+- [x] Models: `Item` (id, kind, source file, library path, safe-mode assets, preflight result), `Show` (loop, situational + armed flag, queue, per-item end-of-deck policy, global defaults).
+- [x] `ShowController` state machine: `loop`, `situational`, `presenting(item, position)`, `transitioning(from,to)`, `black`, `frozen`.
+- [x] Inputs: `next`, `previous`, `black`, operator commands (goLoop, goSituational, goNextInQueue, goItem(id), returnTo(item, slide), freeze), player events (`ended`, `failed`, `positionChanged`).
+- [x] End-of-deck policies: nextInQueue → fallback; fallback = situational if armed else loop; hold; black; optional end guard (second Next or operator confirm within N seconds).
+- [x] Preload policy: which item to preload next.
+- [x] Persistence: show state serialised (Codable/JSON) on every transition.
 - **Acceptance:** table-driven unit tests cover every transition and policy; 100% of state machine paths tested; no AppKit/IOKit imports.
 
 ### M2 Displays and output (`PresenterDisplay`)
@@ -103,12 +103,14 @@ Estimates assume one developer working with Claude Code. They are rough and will
 - **Acceptance:** with Finder frontmost, clicker drives the show; clicker presses never reach other apps; BT clicker reconnect re-seizes within 2 s.
 
 ### M4 Player protocol + own players (`PresenterPlayers`)
-- [ ] `Player` protocol (load, preload, start(at:), next, previous, goTo, stop, position, count, notes, thumbnails, isAtEnd, events).
-- [ ] `PDFPlayer` (PDFKit, pre-render next page, Beamer split-notes option).
-- [ ] `VideoPlayer` (AVFoundation, loop flag, gapless loop for the Loop item).
-- [ ] `ImagePlayer` (single image or folder as deck).
-- [ ] `SafeModePlayer` (images + video overlays from ingest).
+- [x] `Player` protocol (load, preload, start(at:), next, previous, goTo, stop, position, count, notes, thumbnails, isAtEnd, events).
+- [x] `PDFPlayer` (PDFKit, pre-render next page, Beamer split-notes option).
+- [x] `VideoPlayer` (AVFoundation, loop flag, gapless loop for the Loop item).
+- [x] `ImagePlayer` (single image or folder as deck).
+- [x] `SafeModePlayer` (images + video overlays from ingest).
 - **Acceptance:** PDF/video/image items play on the output display, next/prev instant (< 50 ms for pre-rendered pages).
+
+Open: "on the output display" in the acceptance line. There is no output window before M2, so M4 is tested headless; the 50 ms is measured up to handing the picture to the view's layer (`SwitchTimeTests`), not to the screen.
 
 ### M5 Keynote engine (`PresenterEngines`)
 - [ ] `KeynoteEngine: Player` per S2 findings; dedicated actor/queue, timeouts, retries.

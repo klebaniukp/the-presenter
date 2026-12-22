@@ -39,6 +39,16 @@ private func show(guardSeconds: Double? = 3, timeout: Double = 10) -> Show {
     ("guard infinity becomes nil", show(guardSeconds: .infinity), show(guardSeconds: nil)),
     ("timeout 0 becomes 10", show(timeout: 0), show(timeout: 10)),
     ("timeout NaN becomes 10", show(timeout: .nan), show(timeout: 10)),
+    ("guard above 60 becomes 60", show(guardSeconds: 60.5), show(guardSeconds: 60)),
+    ("guard 1e-300 becomes 0.1", show(guardSeconds: 1e-300), show(guardSeconds: 0.1)),
+    ("guard 0.1 stays", show(guardSeconds: 0.1), show(guardSeconds: 0.1)),
+    ("timeout 1e-300 becomes 1", show(timeout: 1e-300), show(timeout: 1)),
+    ("timeout just below 1 becomes 1", show(timeout: 0.99), show(timeout: 1)),
+    ("timeout 1 stays", show(timeout: 1), show(timeout: 1)),
+    ("guard 60 stays", show(guardSeconds: 60), show(guardSeconds: 60)),
+    ("timeout above 300 becomes 300", show(timeout: 1e300), show(timeout: 300)),
+    ("timeout 300 stays", show(timeout: 300), show(timeout: 300)),
+    ("timeout infinity becomes 10", show(timeout: .infinity), show(timeout: 10)),
     ("valid show unchanged", Show.fixture, Show.fixture),
 ])
 func normalized(name: String, input: Show, expected: Show) {
