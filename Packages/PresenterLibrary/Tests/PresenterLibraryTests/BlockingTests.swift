@@ -123,16 +123,17 @@ private func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation =
 
 @Test func progressKeepsTheStallWatchdogAway() async throws {
     let abandoned = AbandonedWork()
-    let pieces = try await runBlocking(stall: 0.5, abandoned: abandoned) { probe in
+    // The stall time is far above one piece, and above the wait for the work's queue on a loaded machine.
+    let pieces = try await runBlocking(stall: 5, abandoned: abandoned) { probe in
         var pieces = 0
-        for _ in 0..<10 where !probe.isCancelled {
-            Thread.sleep(forTimeInterval: 0.08) // a slow piece: 0.8 s in all, longer than the stall time
+        for _ in 0..<12 where !probe.isCancelled {
+            Thread.sleep(forTimeInterval: 0.5) // a slow piece: 6 s in all, longer than the stall time
             probe.progressed()
             pieces += 1
         }
         return pieces
     }
-    #expect(pieces == 10)
+    #expect(pieces == 12)
     #expect(abandoned.count == 0)
 }
 
