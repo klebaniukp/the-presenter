@@ -32,7 +32,7 @@ struct LibraryLimits: Sendable {
     var zipEntries = 20_000
     var zipDirectoryBytes = 16 * megabyte
     var xmlPartBytes = 32 * megabyte
-    var xmlTotalBytes = 512 * megabyte
+    var xmlTotalBytes = 128 * megabyte
     var xmlElements = 5_000_000 // per part
     var xmlDepth = 256
     var xmlAttributes = 1_000 // in one tag: the parser's time grows with their square
@@ -43,6 +43,8 @@ struct LibraryLimits: Sendable {
     var fonts = 1_000 // different names, of the runs and of the embedded fonts each
     var fontNameBytes = 200 // a longer name is left out
     var embeddedVideoBytes = 4 * gigabyte // each
+    var pptxVideos = 50 // embedded videos of one deck that are checked
+    var pptxVideoSeconds: TimeInterval = 300 // for all of them together
     var unpackedBytes = 20 * gigabyte // declared by the archive: refused above this
     var unpackedRatioBytes = gigabyte // or above this and `unpackedRatio` times the file
     var unpackedRatio: Int64 = 200
