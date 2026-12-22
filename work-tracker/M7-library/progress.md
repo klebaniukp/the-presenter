@@ -5,3 +5,4 @@
 - Six defaults flagged for the owner: https://github.com/klebaniukp/the-presenter/issues/42. None blocks.
 - Starting U1 (Sonnet low), then U2 (Sonnet high).
 - 2026-12-22: U1 (manifest public, Sonnet low) accepted in 1 round. My re-run: players 114 tests pass, no warnings. Not re-run by me: the coder's key-rename mutation and `scripts/test.sh` (run by the coder). Next: U2 (types, record, helpers; Sonnet high).
+- 2026-12-22: U2 (types, record, helpers; Sonnet high) accepted in 1 round. My re-run: library 31 tests pass, no warnings, `scripts/test.sh` all 6 packages pass, no forbidden calls. Not re-run by me: the coder's four mutations. Choices recorded as spec C1–C6. Next: wave 2 in three worktrees: U3 file copier (Opus medium), U4 ZIP reader (Opus medium), U5 image and video checks (Sonnet high).
