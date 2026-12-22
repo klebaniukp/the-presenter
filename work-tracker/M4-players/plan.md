@@ -1,4 +1,4 @@
-Status: planning (2026-12-22)
+Status: implemented and reviewed (2026-12-22); nine pull requests open, none merged. "On the output display" waits for M2
 
 # M4 Player protocol and own players
 
