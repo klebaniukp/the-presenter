@@ -501,3 +501,39 @@ func unusableDurationsNormalised(name: String, guardSeconds: Double, timeout: Do
     #expect(left.state.playback?.item == .B, "\(name)")
     #expect(left.effects.contains(.startTimer(.transition(PlaybackID(3)), seconds: 10)), "\(name)")
 }
+
+// MARK: - Decks to go back to
+
+@Test(arguments: [
+    ("both are of that deck", Item.A, .A, [.A.newSafe], .A.newSafe, .A.newSafe),
+    ("only the interrupted one", .A, .B, [.A.newSafe], .A.newSafe, .B),
+    ("only the last presented one", .A, .B, [.B.newSafe], .A, .B.newSafe),
+    ("one each", .A, .B, [.B.newSafe, .A.noSafe], .A.noSafe, .B.newSafe),
+    ("of another deck", .A, .A, [.C.newSafe], .A, .A),
+    ("none", .A, .B, [], .A, .B),
+    ("nothing pending", nil, .A, [.A.newSafe], nil, .A.newSafe),
+    ("nothing to go back to", nil, nil, [.A.newSafe], nil, nil),
+] as [(String, Item?, Item?, [Item], Item?, Item?)])
+func resumePointsRefreshed(name: String, interrupted: Item?, last: Item?, resumable: [Item],
+                           newInterrupted: Item?, newLast: Item?) {
+    for column in [Column.N, .L, .S] { // a deck is pending only while none is on
+        var before = column.state
+        let show = before.show.queued(.C) // neither deck is in the show any more
+        before.show = show
+        before.interruption = interrupted.map { Interruption(point: ResumePoint(item: $0, slide: 4), savedAt: 9, wasStarting: true) }
+        before.lastPresented = last.map { ResumePoint(item: $0, slide: 6) }
+
+        var expected = before.ignoringPreload
+        expected.interruption?.point.item = newInterrupted ?? .A
+        expected.lastPresented?.item = newLast ?? .A
+        let event = ShowEvent.showEdited(show, resumable: resumable)
+        let step = before.step(event)
+        #expect(step.state.ignoringPreload == expected, "\(name), \(column)")
+        #expect(step.effects.contains { $0 == .persist } == (step.state != before), "\(name), \(column)")
+        // The refreshed copy is what starts.
+        if let newInterrupted {
+            #expect(step.state.after(.command(.returnTo(newInterrupted.id, slide: 4))).playback?.item == newInterrupted, "\(name)")
+        }
+        #expect(step.state.show == show, "\(name), \(column)")
+    }
+}
