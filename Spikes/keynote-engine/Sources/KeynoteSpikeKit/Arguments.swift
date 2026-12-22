@@ -53,7 +53,10 @@ public let usage = """
       status                               read every position and state property
       next [--count N] [--every ms] [--via document|application]
       previous [--count N] [--every ms] [--via document|application]
-      burst [--count N] [--via ...]        N presses without pauses (default 5)
+      burst [--count N] [--via ...]        N presses back to back (default 5)
+          next, previous, burst and goto need a running show: `playing` true, or a window covering
+          a whole display. next, previous and burst stop when it is seen to end.
+          A press that moved the slide is watched for 1 s for that, so --every below that is not met.
       goto N                               try each way of jumping to slide N during a show
       notes [N]                            presenter notes of slide N (default: the current slide)
       end-test [--via ...]                 start at the last slide, send Next until the show ends
