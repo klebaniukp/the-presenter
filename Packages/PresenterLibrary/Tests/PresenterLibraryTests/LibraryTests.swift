@@ -283,12 +283,51 @@ private let patience = 60
     }
 }
 
+/// Runs what it is given before it returns: a task that waits for a stream goes on inside the call that ends the stream.
+@available(macOS 15, *)
+private final class PromptExecutor: TaskExecutor {
+    private let queue = DispatchQueue(label: "app.presenter.library.tests.prompt")
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        queue.sync { job.runSynchronously(on: asUnownedTaskExecutor()) }
+    }
+}
+
+/// The library may be opened again as soon as anyone can know that it is gone.
+@available(macOS 15, *)
 @Test func aLibraryNobodyHoldsLetsGoOfTheLock() async throws {
     try await LibraryPlace.with { place in
         var library: Library? = try await place.open()
-        let log = await ChangeLog.of(try #require(library))
+        let changes = try await #require(library).changes()
+        let root = place.root
+        // Waits for the stream by the time the task is made.
+        let isFree = Task(executorPreference: PromptExecutor()) {
+            for await _ in changes {}
+            return (try? LibraryStore(root: root)) != nil
+        }
         library = nil
-        try await eventually { log.hasEnded }
+        #expect(await isFree.value)
+        let next = try await place.open()
+        await next.close()
+    }
+}
+
+/// A program that is being started has a copy of every descriptor for a moment.
+@Test(arguments: [true, false]) func aCopyOfTheDescriptorDoesNotKeepTheLock(isClosed: Bool) async throws {
+    try await LibraryPlace.with { place in
+        var library: Library? = try await place.open()
+        let file = try #require(realpath(place.paths.root.appendingPathComponent("library.lock").path(percentEncoded: false), nil))
+        defer { free(file) }
+        let held = try #require((0..<getdtablesize()).first { number in
+            var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            return fcntl(number, F_GETPATH, &path) == 0 && strcmp(path, file) == 0
+        })
+        let copy = fcntl(held, F_DUPFD_CLOEXEC, 0)
+        try #require(copy >= 0)
+        defer { close(copy) }
+        if isClosed { await library?.close() }
+        library = nil
         let next = try await place.open()
         await next.close()
     }

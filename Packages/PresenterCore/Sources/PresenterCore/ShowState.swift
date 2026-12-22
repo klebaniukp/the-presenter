@@ -46,7 +46,8 @@ public struct ResumePoint: Codable, Equatable, Sendable {
 
 public struct PreloadSlot: Codable, Equatable, Sendable {
     public var itemID: ItemID
-    public var libraryPath: String
+    public var libraryPath: String // kept for the saved file's format
+    var inputs: PlayerInputs? // what the player was prepared from; nil only in files saved before it existed
 }
 
 public struct ShowState: Codable, Equatable, Sendable {

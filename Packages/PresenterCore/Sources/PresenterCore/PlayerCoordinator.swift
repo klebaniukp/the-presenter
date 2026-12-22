@@ -1,6 +1,7 @@
 @MainActor public protocol PlayerFactory: AnyObject {
     /// Returns at once: no file is opened or read. Path metadata may be read, to keep the path inside the library,
     /// and that can wait on a slow or sleeping volume. Throws why there is no player; the operator reads it.
+    /// Reads of the item only what `playerInputs(for:)` holds; a player that needs more adds it there.
     func makePlayer(for item: Item, mode: PlaybackMode) throws(PlayerError) -> any Player
 }
 
@@ -105,8 +106,7 @@
     private func takePreloaded(for request: PlaybackRequest) -> (any Player)? {
         guard let held = preloaded, held.item.id == request.item.id else { return nil }
         let item = request.item
-        guard request.mode == .primary, held.item.libraryPath == item.libraryPath, held.item.kind == item.kind,
-              held.item.pdfNotes == item.pdfNotes else {
+        guard request.mode == .primary, held.item.playerInputs(for: .primary) == item.playerInputs(for: .primary) else {
             dropPreloaded()
             return nil
         }

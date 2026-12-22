@@ -19,7 +19,9 @@ private let movedB: Item = {
     return item
 }()
 
-private func slot(_ item: Item) -> PreloadSlot { PreloadSlot(itemID: item.id, libraryPath: item.libraryPath) }
+private func slot(_ item: Item) -> PreloadSlot {
+    PreloadSlot(itemID: item.id, libraryPath: item.libraryPath, inputs: item.playerInputs(for: .primary))
+}
 
 private extension ShowStep {
     var preloadEffects: [ShowEffect] {
@@ -213,11 +215,68 @@ func slot(testCase: SlotCase) {
     }
 }
 
+// MARK: - An edit of the item that waits
+
+struct WaitingCase: Sendable, CustomTestStringConvertible {
+    let testDescription: String
+    let before: ShowState
+    let edited: Item
+    /// Whose player waits afterwards.
+    let slot: Item
+    /// Dropped and prepared again from `slot`; otherwise nothing is asked of any player.
+    let reloads: Bool
+
+    init(_ name: String, _ before: ShowState, _ edited: Item, slot: Item, reloads: Bool) {
+        testDescription = name; self.before = before; self.edited = edited; self.slot = slot; self.reloads = reloads
+    }
+}
+
+private extension ShowState {
+    func replacing(_ item: Item) -> ShowState { after(.showEdited(show.replacing(item))) }
+}
+
+private let waitingCases = [
+    WaitingCase("moved", Column.L.state, .A.moved, slot: .A.moved, reloads: true),
+    WaitingCase("cosmetic", Column.L.state, .A.cosmetic, slot: .A, reloads: false),
+    WaitingCase("new safe-mode assets", Column.L.state, .A.newSafe, slot: .A, reloads: false),
+    WaitingCase("another item moved", Column.L.state, .B.moved, slot: .A, reloads: false),
+    WaitingCase("notes marked", presenting(.B), .C.noted, slot: .C.noted, reloads: true),
+    WaitingCase("the new safe-mode assets after notes were marked", presenting(.B).replacing(.C.noted), .C.noted.newSafe,
+                slot: .C.noted, reloads: false),
+    WaitingCase("another kind", presenting(.B), .C.of(.images), slot: .C.of(.images), reloads: true),
+    WaitingCase("situational moved", presenting(.C), .S.moved, slot: .S.moved, reloads: true),
+    WaitingCase("loop moved", onStage(.C) { $0.isSituationalArmed = false }, .L.moved, slot: .L.moved, reloads: true),
+    WaitingCase("moved, under black", Column.BP.state, .B.moved, slot: .B.moved, reloads: true),
+    WaitingCase("moved, stage empty", Column.L.state.failed().failed(), .A.moved, slot: .A, reloads: false),
+    WaitingCase("another kind, during another start", Column.TL.state, .B.of(.pdf), slot: .B, reloads: false),
+    WaitingCase("moved after a failed preload", Column.P.state.after(preloadFailed(.B)), .B.moved, slot: .B.moved,
+                reloads: true),
+]
+
+@Test(arguments: waitingCases)
+func waitingPlayerFollowsItsItem(testCase: WaitingCase) {
+    let before = testCase.before
+    let event = ShowEvent.showEdited(before.show.replacing(testCase.edited))
+    let step = before.fullStep(event)
+    let reload: [ShowEffect] = testCase.reloads ? [.cancelPreload(testCase.slot.id), .preload(testCase.slot)] : []
+    let log = LogEntry(event: event, from: before.phase, to: before.phase, outcome: .handled)
+    #expect(step.effects == reload + [.persist, .log(log)])
+    #expect(step.state.preload == slot(testCase.slot))
+}
+
 /// `start` takes the preloaded player, so an outdated one has to be gone before it.
-@Test func outdatedPreloadCancelledBeforeTheStart() throws {
-    let step = Column.TL.state.after(queued(.A, movedB, .C)).fullStep(.command(.goNextInQueue))
-    let request = PlaybackRequest(id: PlaybackID(4), item: movedB, mode: .primary, slide: 1, loops: false)
-    let cancel = try #require(step.effects.firstIndex(of: .cancelPreload(Item.B.id)))
+@Test(arguments: [
+    ("moved, during another start", Column.TL.state, movedB, OperatorCommand.goNextInQueue, 4),
+    ("another kind, during another start", Column.TL.state, .B.of(.pdf), .goNextInQueue, 4),
+    ("moved, stage empty", Column.L.state.failed().failed(), .A.moved, .goItem(Item.A.id), 3),
+] as [(String, ShowState, Item, OperatorCommand, UInt64)])
+func outdatedPreloadCancelledBeforeTheStart(name: String, before: ShowState, edited: Item, command: OperatorCommand,
+                                            id: UInt64) throws {
+    let step = before.replacing(edited).fullStep(.command(command))
+    let request = PlaybackRequest(id: PlaybackID(id), item: edited, mode: .primary, slide: 1, loops: false)
+    #expect(step.preloadEffects == [.cancelPreload(edited.id)], "\(name)")
+    #expect(step.state.preload == nil, "\(name)")
+    let cancel = try #require(step.effects.firstIndex(of: .cancelPreload(edited.id)))
     let start = try #require(step.effects.firstIndex(of: .start(request)))
     #expect(cancel < start)
 }
