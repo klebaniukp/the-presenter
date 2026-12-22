@@ -142,7 +142,8 @@ struct TableCase: Sendable, CustomTestStringConvertible {
         case .to(let source, let item, let slide, let mode):
             let number = before.lastToken + 1
             let id = PlaybackID(number)
-            let playback = Playback(id: id, source: source, item: item, mode: mode, position: Position(slide: slide))
+            let playback = Playback(id: id, source: source, item: item, mode: mode, position: Position(slide: slide),
+                                    loaded: item.playerInputs(for: mode))
             state.lastToken = number
             // In T and BT nobody has seen A yet, so the anchor is still the one from before it.
             let anchor = [.T, .BT].contains(column) ? nil : before.queueAnchor

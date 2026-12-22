@@ -21,6 +21,7 @@ extension Item {
     var moved: Item { changed { $0.libraryPath += "-2" } }
     var noted: Item { changed { $0.pdfNotes = .right } }
     var newSafe: Item { changed { $0.safeMode?.directory = "items/\(title)/2/safe" } }
+    var noSafe: Item { changed { $0.safeMode = nil } }
     /// Everything changed that no player is made from.
     var cosmetic: Item {
         changed {
