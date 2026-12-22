@@ -13,6 +13,7 @@
 		AA0000000000000000002003 /* PresenterPlayers in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000002103 /* PresenterPlayers */; };
 		AA0000000000000000002004 /* PresenterEngines in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000002104 /* PresenterEngines */; };
 		AA0000000000000000002005 /* PresenterLibrary in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000002105 /* PresenterLibrary */; };
+		AA0000000000000000002006 /* PresenterSession in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000002106 /* PresenterSession */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -51,6 +52,7 @@
 				AA0000000000000000002003 /* PresenterPlayers in Frameworks */,
 				AA0000000000000000002004 /* PresenterEngines in Frameworks */,
 				AA0000000000000000002005 /* PresenterLibrary in Frameworks */,
+				AA0000000000000000002006 /* PresenterSession in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -99,6 +101,7 @@
 				AA0000000000000000002103 /* PresenterPlayers */,
 				AA0000000000000000002104 /* PresenterEngines */,
 				AA0000000000000000002105 /* PresenterLibrary */,
+				AA0000000000000000002106 /* PresenterSession */,
 			);
 			productName = Presenter;
 			productReference = AA0000000000000000000400 /* The Presenter.app */;
@@ -128,6 +131,7 @@
 				AA0000000000000000002203 /* XCLocalSwiftPackageReference "Packages/PresenterPlayers" */,
 				AA0000000000000000002204 /* XCLocalSwiftPackageReference "Packages/PresenterEngines" */,
 				AA0000000000000000002205 /* XCLocalSwiftPackageReference "Packages/PresenterLibrary" */,
+				AA0000000000000000002206 /* XCLocalSwiftPackageReference "Packages/PresenterSession" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = AA0000000000000000000300 /* Products */;
@@ -288,6 +292,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/PresenterLibrary;
 		};
+		AA0000000000000000002206 /* XCLocalSwiftPackageReference "Packages/PresenterSession" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/PresenterSession;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -314,6 +322,10 @@
 		AA0000000000000000002105 /* PresenterLibrary */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = PresenterLibrary;
+		};
+		AA0000000000000000002106 /* PresenterSession */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = PresenterSession;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
