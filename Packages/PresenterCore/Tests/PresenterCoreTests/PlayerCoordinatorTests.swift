@@ -437,6 +437,41 @@ func startDuringARunningPreload(error: PlayerError?, wasRunning: Bool) async {
     #expect(rig.output.notices.count == 1)
 }
 
+/// The old player is off before the new one is made, and nothing it still says is sent on.
+@MainActor @Test func editedItemStartsAgainWhileStarting() async {
+    let rig = Rig(show: .fixture)
+    rig.controller.send(.command(.goItem(Item.A.id)))
+    rig.journal.calls = []
+    rig.controller.send(.showEdited(Show.fixture.replacing(.A.moved)))
+    #expect(rig.journal.calls == ["curtain", "stop A1", "detach 1", "make A primary", "attach A2 2", "start A2 1"])
+
+    let events = rig.output.loggedEvents
+    for event in playerEvents { rig.factory.players[0].send(event) }
+    #expect(rig.output.loggedEvents == events)
+
+    rig.journal.calls = []
+    rig.factory.players[1].send(.started(Position(slide: 1, count: 10)))
+    #expect(rig.journal.calls.first == "hideCurtain")
+    #expect(rig.controller.state.phase == .presenting)
+
+    // Both start timers were cancelled.
+    await eventually { rig.sleeper.pending == 2 }
+    rig.sleeper.wake()
+    await rig.settle { rig.output.loggedEvents }
+    #expect(rig.fired(rig.output.loggedEvents) == [])
+}
+
+@MainActor @Test func editedItemOnStageIsNotTouched() async {
+    let rig = Rig(show: .fixture)
+    rig.controller.send(.command(.goItem(Item.A.id)))
+    rig.factory.players[0].send(.started(Position(slide: 1, count: 10)))
+    await eventually { rig.journal.calls.contains("preload B1") }
+    rig.journal.calls = []
+    rig.controller.send(.showEdited(Show.fixture.replacing(.A.moved)))
+    #expect(rig.journal.calls == [])
+    #expect(rig.controller.state.playback?.isOutdated == true)
+}
+
 // MARK: No player for the item
 
 /// The factory's own reason reaches the core.

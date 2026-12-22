@@ -25,6 +25,10 @@ extension ShowDraft {
         if let playback = state.playback, playback.source == .item, kept.contains(playback.item.id) {
             state.queueAnchor = playback.item.id
         }
+        // Nobody has seen a starting player, so it starts again from the new version, behind the same curtain.
+        if case .transitioning(let transition) = state.content, transition.to.mode == .primary, transition.to.isOutdated {
+            begin(transition.to.source, transition.to.item, slide: transition.to.position.slide)
+        }
     }
 }
 

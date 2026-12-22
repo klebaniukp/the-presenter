@@ -81,7 +81,8 @@ func ladder(testCase: LadderCase) {
             let rung = testCase.rungs[index]
             let id = PlaybackID(old.id.rawValue + 1)
             let playback = Playback(id: id, source: rung.source, item: rung.item, mode: rung.mode,
-                                    position: Position(slide: rung.slide))
+                                    position: Position(slide: rung.slide),
+                                    loaded: rung.item.playerInputs(for: rung.mode))
             let request = PlaybackRequest(id: id, item: rung.item, mode: rung.mode, slide: rung.slide,
                                           loops: rung.source != .item)
             // By timeout A was never seen, and its safe-mode start is still the same unseen start.
