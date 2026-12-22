@@ -18,10 +18,10 @@ Estimates assume one developer working with Claude Code. They are rough and will
 **Goal:** prove or disprove the risky assumptions before building the app. Each spike lives in `Spikes/<name>/`, is throwaway, and ends with a `FINDINGS.md` (setup, results, numbers, decision, impact on the plan).
 
 ### P0.0 Repo scaffold
-- [ ] Git repo, `.gitignore` for Xcode/Swift, this `docs/` folder, `CLAUDE.md`.
-- [ ] Xcode project (or XcodeGen `project.yml`) with the app target and empty local Swift packages listed in `CLAUDE.md`.
-- [ ] Hardened Runtime on, App Sandbox off, `NSAppleEventsUsageDescription` set, Apple Events entitlement.
-- [ ] CI-free for now; `swift test` runs for `PresenterCore`.
+- [x] Git repo, `.gitignore` for Xcode/Swift, this `docs/` folder, `CLAUDE.md`.
+- [x] Xcode project (or XcodeGen `project.yml`) with the app target and empty local Swift packages listed in `CLAUDE.md`.
+- [x] Hardened Runtime on, App Sandbox off, `NSAppleEventsUsageDescription` set, Apple Events entitlement.
+- [x] CI-free for now; `swift test` runs for `PresenterCore`.
 - **Done when:** app launches showing an empty window; `swift test` passes on an empty test.
 
 ### S1 Clicker capture (HID seize, USB + Bluetooth)
