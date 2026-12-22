@@ -129,6 +129,28 @@ func anchorEdited(name: String, queue: [Item], anchor: ItemID?, next: Item?) {
     after.expectNext(next, name)
 }
 
+/// B removed and put back, by mistake or as a reorder: B is still the one the queue goes on from.
+@Test(arguments: [("on stage", true), ("starting", false)])
+func currentItemRemovedAndPutBack(name: String, isShowing: Bool) {
+    let before = isShowing ? presenting(.B) : Column.P.state.after(.command(.goNextInQueue))
+    let after = before.edited(before.show.queued(.A, .C), name).edited(before.show, name)
+    #expect(after == before, "\(name)")
+    let showing = isShowing ? after : after.started()
+    showing.expectNext(.C, name)
+    let left = showing.positionChanged(10, isAtEnd: true).after(.input(.next)).after(.input(.next))
+    #expect(left.playback?.item == .C, "\(name)")
+}
+
+/// The anchor kept for a cancelled start steps back like the anchor itself.
+@Test func anchorRemovedDuringAStartThatIsCancelled() {
+    let before = presenting(.B).after(.command(.goNextInQueue))
+    let after = before.edited(before.show.queued(.A, .C))
+    #expect(after.queueAnchor == Item.C.id)
+    let cancelled = after.after(.command(.goLoop))
+    #expect(cancelled.queueAnchor == Item.A.id)
+    cancelled.expectNext(.C, "cancelled")
+}
+
 // MARK: - The item on stage
 
 private func refreshed(_ item: Item) -> Item {
@@ -252,11 +274,21 @@ func situationalEditedWhileShowing(name: String, show: Show, goes: ItemID?) {
 func queueReplacedInEveryState(column: Column) {
     let before = column.state
     let after = before.edited(before.show.queued(D))
-    #expect(after.content == before.content)
+    // Not the whole content: in TL the anchor kept with the start steps back as well.
+    #expect(after.playback == before.playback)
     #expect(after.queueAnchor == nil)
 }
 
 // MARK: - Normalising
+
+@Test func longDurationsShortened() {
+    let after = Column.E.state.after(.showEdited(Show.fixture.changed {
+        $0.settings.endGuardSeconds = 1e300
+        $0.settings.transitionTimeoutSeconds = 1e300
+    }))
+    #expect(after.step(.input(.next)).effects.contains(.startTimer(.endGuard(3), seconds: 60)))
+    #expect(after.step(.command(.goLoop)).effects.contains(.startTimer(.transition(PlaybackID(3)), seconds: 300)))
+}
 
 @Test(arguments: [Column.N, .P, .T])
 func repeatedIDsNormalised(column: Column) {

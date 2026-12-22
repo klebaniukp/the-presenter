@@ -43,9 +43,12 @@ public struct Item: Codable, Equatable, Identifiable, Sendable {
     public var safeMode: SafeModeAssets?
     public var preflight: PreflightResult
     public var endPolicy: EndOfDeckPolicy? // nil: use ShowSettings.defaultEndPolicy
+    public var pdfNotes: PDFNotesPlacement? // nil: the pages carry no notes beside the slide
     public init(id: ItemID = ItemID(), title: String, kind: ItemKind, source: SourceFile, libraryPath: String,
-                safeMode: SafeModeAssets? = nil, preflight: PreflightResult = .init(), endPolicy: EndOfDeckPolicy? = nil) {
+                safeMode: SafeModeAssets? = nil, preflight: PreflightResult = .init(), endPolicy: EndOfDeckPolicy? = nil,
+                pdfNotes: PDFNotesPlacement? = nil) {
         self.id = id; self.title = title; self.kind = kind; self.source = source; self.libraryPath = libraryPath
         self.safeMode = safeMode; self.preflight = preflight; self.endPolicy = endPolicy
+        self.pdfNotes = pdfNotes
     }
 }
