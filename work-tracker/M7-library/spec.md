@@ -210,6 +210,9 @@ public enum PPTXInspector { public static func outline(of url: URL) async throws
 | `pdf.wide` | amber | The pages are very wide and may show speaker notes. Choose where the notes are. | Over half of the pages at least 2.3 : 1 and `pdfNotes` nil | fixture |
 | `pdf.blank` | amber | Every page is white. The file may be damaged. | All thumbnails white | fixture |
 | `pdf.comments` | note | Comments in the PDF are shown only as speaker notes. | `notes(for:)` with `pdfNotes` nil | fixture |
+| `pdf.media` | amber | Video, sound or other media on these pages will not play. Show it as a separate item. | Media annotations and actions in the page dictionaries (issue 62) | fixture |
+| `pdf.scripts` | note | Buttons or animations that need a script or another program will not work. | JavaScript actions and launches of other files on a page | fixture |
+| `pdf.partly-checked` | amber | This PDF is too complex to be checked fully for video and sound. Test it before the show. | The scan did not look at everything: a limit, or the file does not open; `isComplete` false | fixture |
 | `image.truncated` | amber | An image is incomplete and may be partly grey. | File structure, see API facts. A cut TIFF or GIF is `file.damaged` (C8) | fixture |
 | `image.huge` | amber | An image is very large and may appear late. | Over 100 megapixels (the player refuses over 200) | header fixture |
 | `image.animated` | amber | Only the first picture of an animated image is shown. | `CGImageSourceGetCount > 1` | fixture |
@@ -242,7 +245,7 @@ public enum PPTXInspector { public static func outline(of url: URL) async throws
 
 **Hidden slides:** a `pptx.*` issue that concerns hidden slides alone is amber at most and says so ("On hidden slide N: …", or "The slide is hidden." after the text). It is not left out, as a hidden slide can be jumped to. `pptx.media-linked` is red only for a video or sound of a slide that is shown, or one that no slide can be named for.
 
-**Not detected:** a cut MPEG-TS video, a cut MPEG program stream (`.mpg`, `.mpeg`), DTS or MP2 sound in an `.mp4` (AVFoundation lists no sound track), unusual colour or bit depth (C8), a PDF whose damaged page tree gives some blank pages, video or scripts inside a PDF, notes above or below a slide, damage inside a video whose structure is intact, fonts used only in charts or diagrams.
+**Not detected:** a cut MPEG-TS video, a cut MPEG program stream (`.mpg`, `.mpeg`), DTS or MP2 sound in an `.mp4` (AVFoundation lists no sound track), unusual colour or bit depth (C8), a PDF whose damaged page tree gives some blank pages, a PDF's document-level scripts, video that an exporter turned into a still picture, notes above or below a slide, damage inside a video whose structure is intact, fonts used only in charts or diagrams.
 
 ### How a PPTX is read
 
@@ -266,6 +269,7 @@ One `LibraryLimits` struct, injectable in tests. Numbers are reasoned unless a m
 | Space kept free | 2 GB, checked again before each asset file | macOS and the show state need room |
 | Copy stall | 30 s | A sleeping disk wakes well before |
 | Slides or pages | 2,000 | Above it: amber `assets.missing`, thumbnails for the first 2,000 |
+| Annotations of a PDF looked at; time of that scan | 100,000 (counting repeats); 10 s | Then amber `pdf.partly-checked` (issue 62) |
 | Assets per entry | 4 GB | About 2,600 pages at the measured 1.5 MB |
 | Drawing one page; opening a file | 20 s; 30 s | Four times the player's own 5 s |
 | All PPTX checks without embedded videos | 60 s | |
