@@ -1,5 +1,6 @@
-// `learn`, `exits`, `listen` and `seize` open devices (Commands.swift); the others never do. `tap` is not
-// built yet. Only `access --ask` can prompt for a permission.
+// `learn`, `exits`, `listen`, `seize` and `tap` open devices (Commands.swift); the others never do. `tap`,
+// `listen` and `seize` create an event tap (EventTap.swift). Only `access --ask` is meant to prompt for a
+// permission.
 import ClickerKit
 import Foundation
 import SpikeRun
@@ -59,11 +60,8 @@ func printError(_ text: String) {
         return selfCheck()
     case .access(let ask):
         return showAccess(ask: ask)
-    case .learn, .exits, .listen, .seize:
+    case .learn, .exits, .listen, .seize, .tap:
         return try runCapture(command, runs: runs)
-    case .tap:
-        printError("this command is not built yet")
-        return 2
     }
     return 0
 }

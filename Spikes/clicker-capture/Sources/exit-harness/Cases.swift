@@ -29,7 +29,7 @@ enum Ending: Sendable {
 
 /// What the made-up devices do in the child besides the usual.
 enum Fault: Sendable {
-    case none, blockMain, blockClose, trap, goAway
+    case none, blockMain, blockTap, blockClose, trap, goAway
     case raise(Int32)
 }
 
@@ -57,12 +57,16 @@ private func shared(_ exit: Exit, _ seconds: Int = 10) -> Command {
 private func seized(_ exit: Exit, _ seconds: Int = 10) -> Command {
     .seize(alias: "C1", exit: exit, RunOptions(seconds: seconds))
 }
+private func swallowing(_ exit: Exit, _ seconds: Int = 10) -> Command {
+    .tap(alias: "C1", swallow: true, exit: exit, RunOptions(seconds: seconds))
+}
 
 private func soon(_ seconds: Double) -> ClosedRange<Double> { 0...seconds }
 
 let cases: [Case] = [
     Case(name: "time, shared", command: shared(.time, 5), ending: .exit(0), within: 5...6, fired: .time),
     Case(name: "time, seize", command: seized(.time, 5), ending: .exit(0), within: 5...6, fired: .time),
+    Case(name: "time, tap", command: swallowing(.time, 5), ending: .exit(0), within: 5...6, fired: .time),
     Case(
         name: "control-c, shared", command: shared(.controlC), trigger: .type("\u{03}"), ending: .exit(0),
         within: soon(1), fired: .controlC),
@@ -94,6 +98,9 @@ let cases: [Case] = [
         closesAll: false),
     Case(
         name: "stuck-main", command: shared(.time), moment: .struck, fault: .blockMain, ending: .exit(1),
+        within: 1.7...4, fired: .stuck, closesAll: false),
+    Case(
+        name: "stuck-tap", command: swallowing(.time), moment: .struck, fault: .blockTap, ending: .exit(1),
         within: 1.7...4, fired: .stuck, closesAll: false),
     Case(
         name: "stuck-close", command: seized(.controlC), trigger: .type("\u{03}"), fault: .blockClose,

@@ -24,6 +24,10 @@ public final class SystemExits: ExitSources, @unchecked Sendable {
     private let lock = NSLock()
     /// Kept alive until the process ends.
     private var sources: [any DispatchSourceProtocol] = []
+    private var loopOfTap: CFRunLoop?
+
+    /// The run loop of the tap's own thread. Nil in a run without a tap: the thread starts with its beats.
+    public var tapLoop: CFRunLoop? { lock.withLock { loopOfTap } }
 
     /// The first thing `main` does. The Swift runtime installs its crash handlers once, when it is
     /// loaded, so they do not come back after this.
@@ -51,7 +55,28 @@ public final class SystemExits: ExitSources, @unchecked Sendable {
     }
 
     public func startBeats(of thread: Watched, _ beat: @escaping @Sendable () -> Void) {
-        repeating(every: .milliseconds(250), on: thread == .main ? .main : capture, beat)
+        switch thread {
+        case .main: repeating(every: .milliseconds(250), on: .main, beat)
+        case .capture: repeating(every: .milliseconds(250), on: capture, beat)
+        case .tap: startTapThread(beat)
+        }
+    }
+
+    /// Returns once its run loop can take a tap. The timer keeps the loop running until the process ends.
+    private func startTapThread(_ beat: @escaping @Sendable () -> Void) {
+        let isReady = DispatchSemaphore(value: 0)
+        let thread = Thread { [self] in
+            let timer = CFRunLoopTimerCreateWithHandler(nil, CFAbsoluteTimeGetCurrent(), 0.25, 0, 0) { _ in beat() }
+            CFRunLoopAddTimer(CFRunLoopGetCurrent(), timer, .commonModes)
+            let loop = CFRunLoopGetCurrent()
+            lock.withLock { loopOfTap = loop }
+            isReady.signal()
+            while true { CFRunLoopRun() }
+        }
+        thread.name = "clicker-spike.tap"
+        thread.qualityOfService = .userInteractive
+        thread.start()
+        isReady.wait()
     }
 
     public func onCapture(after seconds: Double, _ action: @escaping @Sendable () -> Void) {

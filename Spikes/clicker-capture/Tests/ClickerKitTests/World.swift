@@ -10,7 +10,8 @@ struct LogBroken: Error {}
 
 /// Unchecked: each test uses its world on one thread, except where `logStuck` runs on another, which the
 /// guard waits for.
-final class World: DeviceRegistry, DeviceOpener, SpikeClock, ExitSources, RecordSink, @unchecked Sendable {
+final class World: DeviceRegistry, DeviceOpener, SpikeClock, ExitSources, RecordSink, EventTapping, @unchecked Sendable
+{
     /// What happened, in order.
     var events: [String] = []
     var said: [String] = []
@@ -41,6 +42,15 @@ final class World: DeviceRegistry, DeviceOpener, SpikeClock, ExitSources, Record
     var beats: [Watched: () -> Void] = [:]
     var stuck: Set<Watched> = []
     private var scheduled: [(at: Double, action: () -> Void)] = []
+
+    // The event tap. Without `hasTap` the session has none.
+    var hasTap = false
+    var tapFails = false
+    var tapIsListed = true
+    var whileCreating: (() -> Void)?
+    var tapRequests: [TapRequest] = []
+    var watcher: TapWatcher?
+    var disabled: ((String) -> Void)?
 
     // The log.
     let id: String
@@ -106,6 +116,21 @@ final class World: DeviceRegistry, DeviceOpener, SpikeClock, ExitSources, Record
 
     func exitProcess() { events.append("_exit") }
 
+    func create(
+        _ request: TapRequest, _ watcher: TapWatcher, disabled: @escaping @Sendable (String) -> Void
+    ) -> Bool {
+        tapRequests.append(request)
+        events.append("tap \(tapOption(request, listening: "listening", discarding: "discarding"))")
+        whileCreating?()
+        guard !tapFails else { return false }
+        self.watcher = watcher
+        self.disabled = disabled
+        return true
+    }
+
+    func remove() { events.append("tap off") }
+    func isListed() -> Bool { tapIsListed }
+
     func append(_ record: Record) throws {
         if logFails(record) { throw LogBroken() }
         records.append(record)
@@ -118,6 +143,7 @@ final class World: DeviceRegistry, DeviceOpener, SpikeClock, ExitSources, Record
         for _ in 0..<Int((seconds * 10).rounded()) {
             steady += 0.1
             if !stuck.contains(.main) { beats[.main]?() }
+            if !stuck.contains(.tap) { beats[.tap]?() }
             if !stuck.contains(.capture) {
                 beats[.capture]?()
                 let due = scheduled.filter { $0.at <= steady + 1e-6 }
@@ -143,7 +169,8 @@ final class World: DeviceRegistry, DeviceOpener, SpikeClock, ExitSources, Record
                     events.append("block")
                     stuck.insert(.capture)
                 },
-                crash: { [self] in events.append("crash") }, done: { [self] in events.append("done \($0)") }))
+                crash: { [self] in events.append("crash") }, done: { [self] in events.append("done \($0)") },
+                tap: hasTap ? self : nil))
         session.start()
         return session
     }
@@ -175,6 +202,21 @@ final class World: DeviceRegistry, DeviceOpener, SpikeClock, ExitSources, Record
         session.devicesChanged()
     }
 
+    /// A key event as the system would hand it to the tap. True: it reaches the other apps.
+    @discardableResult func event(_ usage: Usage, _ edge: Edge, modifiers: Set<UInt32> = []) -> Bool {
+        watcher!.passes(
+            TapEvent(keyCode: keyCode(of: usage)!, edge: edge, isRepeat: false, modifiers: modifiers, at: steady))
+    }
+
+    /// A press with its events, a tenth of a second after what came before. Which of the two edges went through.
+    @discardableResult func pressWithEvents(_ usage: Usage, from interface: UInt64) -> [Bool] {
+        advance(0.1)
+        return [(1, Edge.down), (0, .up)].map { value, edge in
+            send(usage, value, from: interface)
+            return event(usage, edge)
+        }
+    }
+
     // MARK: What the test asks
 
     func count(_ event: String) -> Int { events.count { $0 == event } }
@@ -192,14 +234,18 @@ func provenExits(seized holder: String? = nil) -> [Record] {
 func cleared(
     _ command: Command, asRoot: Bool = false, profile stored: Profile? = profile(),
     records: [Record] = provenExits(seized: "user") + provenExits(seized: "root"), mapping: Bool? = false,
-    permission: Bool = true
+    permission: Bool = true, accessibility: Bool = true
 ) throws -> Clearance {
     try preflight(
-        command, asRoot: asRoot, profile: stored, records: records, mappingSet: { mapping }, permission: { permission })
+        command, asRoot: asRoot, profile: stored, records: records, mappingSet: { mapping }, permission: { permission },
+        accessibility: { accessibility })
 }
 
 let seizing = Command.seize(alias: "C1", exit: nil, RunOptions())
 let listening = Command.listen(alias: "C1", mapped: false, RunOptions())
 let learning = Command.learn(alias: "C1", RunOptions())
+func tapping(swallow: Bool, exit: Exit? = nil, seconds: Int = 10) -> Command {
+    .tap(alias: "C1", swallow: swallow, exit: exit, RunOptions(seconds: seconds))
+}
 func proving(_ exit: Exit, seconds: Int = 10) -> Command { .exits(alias: "C1", exit, RunOptions(seconds: seconds)) }
 func provingSeized(_ exit: Exit) -> Command { .seize(alias: "C1", exit: exit, RunOptions(seconds: 10)) }

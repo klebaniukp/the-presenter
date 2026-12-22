@@ -124,10 +124,15 @@ func eachSignalReleasesOnce(number: Int32, exit: Exit, command: Command) throws 
 
 // MARK: The watchdog
 
-@Test(arguments: Watched.allCases)
-func aSilentThreadForcesTheEnd(thread: Watched) throws {
+@Test(arguments: [
+    (Watched.main, provingSeized(.time)), (.capture, provingSeized(.time)),
+    (.main, tapping(swallow: true, exit: .time)), (.capture, tapping(swallow: true, exit: .time)),
+    (.tap, tapping(swallow: true, exit: .time)),
+])
+func aSilentThreadForcesTheEnd(thread: Watched, command: Command) throws {
     let world = World()
-    world.start(try cleared(provingSeized(.time)))
+    world.hasTap = true
+    world.start(try cleared(command))
     world.prove()
     world.stuck = [thread]
     world.advance(1.8)
