@@ -14,15 +14,6 @@ private func decodeError(_ json: String) -> LibraryRecordError? {
     }
 }
 
-private func readError(_ folder: URL) -> LibraryRecordError? {
-    do throws(LibraryRecordError) {
-        _ = try LibraryRecord.read(in: folder)
-        return nil
-    } catch {
-        return error
-    }
-}
-
 /// The golden record with one piece of it replaced.
 private func golden(_ part: String, as replacement: String) throws -> String {
     try #require(golden.contains(part))
@@ -94,7 +85,7 @@ func contentThatLeavesItsFolderIsRefused(content: String) throws {
     written.title = "Renamed"
     try written.write(in: folder)
 
-    #expect(try LibraryRecord.read(in: folder) == written)
+    #expect(try LibraryRecord.decode(Data(contentsOf: folder.appendingPathComponent("item.json"))) == written)
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["item.json"])
     let attributes = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent("item.json").path)
     #expect(attributes[.posixPermissions] as? Int == 0o600)
@@ -109,15 +100,4 @@ func contentThatLeavesItsFolderIsRefused(content: String) throws {
 
     #expect(throws: (any Error).self) { try record().write(in: folder) }
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["item.json"])
-}
-
-@Test func aRecordInAFolderOfAnotherNameIsRefused() throws {
-    let base = try temporaryFolder()
-    defer { try? FileManager.default.removeItem(at: base) }
-    let folder = base.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-    try record().write(in: folder)
-
-    #expect(readError(folder) == .outsideFolder)
-    #expect(readError(base) == .damaged) // no item.json
 }

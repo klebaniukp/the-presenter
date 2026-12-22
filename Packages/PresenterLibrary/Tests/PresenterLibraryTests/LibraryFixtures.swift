@@ -94,7 +94,8 @@ final class LibraryPlace: Sendable {
     func items(in root: URL? = nil) throws -> [String] { try names(LibraryPaths(root: root ?? self.root).itemsFolder) }
     func names(_ folder: URL) throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() }
     func onDisk(_ id: LibraryID, in root: URL? = nil) throws -> LibraryRecord {
-        try LibraryRecord.read(in: LibraryPaths(root: root ?? self.root).itemFolder(id))
+        let folder = LibraryPaths(root: root ?? self.root).itemFolder(id)
+        return try LibraryRecord.decode(Data(contentsOf: folder.appendingPathComponent(LibraryPaths.recordName)))
     }
 }
 
