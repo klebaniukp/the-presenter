@@ -5,10 +5,11 @@ import PresenterLibrary
 
 public struct SessionStatus: Equatable, Sendable {
     public enum Library: Equatable, Sendable { case opening, open, failed(LibraryError) }
-    public var isRunning = false // before that, commands and edits are ignored
+    public var isRunning = false // from `launch` to `close`; otherwise commands and edits are ignored
     public var library = Library.opening
     public var show: ShowLoadResult? // nil until loaded
-    public var isSaving = true // false: the last write failed, or another copy of the app runs
+    /// False: the last write failed, another copy of the app runs, or the library has not said yet whether one does.
+    public var isSaving = true
 }
 
 /// The deck to offer again. The operator answers with `.returnTo(item.id, slide:)` or `.dismissResume`.
@@ -17,31 +18,44 @@ public struct ResumeOffer: Equatable, Sendable {
     public let slide: Int
     public let savedAt: Date
     public let wasStarting: Bool // behind the curtain at the last save; it may have been seen before that
+    /// Its file is no longer in the library. `.returnTo` is then ignored; `.goItem` still tries it.
+    public let isMissing: Bool
 }
 
 /// One run of a show: brings the last one back, gets a stage up whatever fails, and saves every change.
 @MainActor @Observable public final class ShowSession {
     public private(set) var state = ShowState(show: Show())
-    public private(set) var status = SessionStatus()
-    public private(set) var library: Library?
+    public internal(set) var status = SessionStatus()
+    /// For importing, renaming, checking again and thumbnails. To delete an entry, use `remove` of the session.
+    public internal(set) var library: Library?
 
     static let missingEntry = PreflightResult(status: .red, issues: ["This file is no longer in the library."])
 
-    @ObservationIgnored private let places: SessionPlaces
-    @ObservationIgnored private let stage: SessionOutput
+    @ObservationIgnored let places: SessionPlaces
+    @ObservationIgnored let stage: SessionOutput
     @ObservationIgnored private let coordinator: PlayerCoordinator
-    @ObservationIgnored private let openLibrary: @Sendable (URL) async throws(LibraryError) -> Library
+    @ObservationIgnored let openRoot: @Sendable (URL) async throws(LibraryError) -> Library
     @ObservationIgnored private let write: @Sendable (ShowState) throws -> Void
     @ObservationIgnored private let resumeChecks: @Sendable (Library) async throws -> Void
-    @ObservationIgnored private let openSeconds: Double
+    @ObservationIgnored let openSeconds: Double
+    @ObservationIgnored let openRetrySeconds: Double
+    @ObservationIgnored let closeSeconds: Double
     @ObservationIgnored private let retrySeconds: Double
-    @ObservationIgnored private let sleep: @Sendable (Double) async throws -> Void
-    @ObservationIgnored private let note: @Sendable (String) -> Void
+    @ObservationIgnored let sleep: @Sendable (Double) async throws -> Void
+    @ObservationIgnored let note: @Sendable (String) -> Void
 
-    @ObservationIgnored private var controller: ShowController?
-    @ObservationIgnored private var entries: [String: LibraryEntry]? // by library path; nil: no library
-    @ObservationIgnored private var openWaiter: CheckedContinuation<Void, Never>? // `launch`, until its time is up
-    @ObservationIgnored private var hasLaunched = false
+    @ObservationIgnored private(set) var controller: ShowController?
+    @ObservationIgnored var entries: [String: LibraryEntry]? // by library path; nil: no library
+    /// Library paths known to have no entry. One that is merely unknown may be an import we have not heard of yet.
+    @ObservationIgnored var missing: Set<String> = []
+    @ObservationIgnored var isOpening = false
+    @ObservationIgnored var hasSeenOtherCopy = false // in the present attempt to open
+    @ObservationIgnored var openWaiter: CheckedContinuation<Void, Never>? // until the time to open is up
+    @ObservationIgnored var closeWaiter: CheckedContinuation<Bool, Never>?
+    @ObservationIgnored var isClosed = false
+    @ObservationIgnored private var isBadFileInPlace = false // the show file is unreadable, and was only read
+    @ObservationIgnored private var isMovingFile = false
+    @ObservationIgnored var hasLaunched = false
     @ObservationIgnored private var hasStartedStage = false
     @ObservationIgnored private var hasSettled = false // the first start has ended, well or badly
     @ObservationIgnored private var hasResumedChecks = false
@@ -57,15 +71,17 @@ public struct ResumeOffer: Equatable, Sendable {
          open: @escaping @Sendable (URL) async throws(LibraryError) -> Library,
          write: (@Sendable (ShowState) throws -> Void)? = nil,
          resumeChecks: @escaping @Sendable (Library) async throws -> Void = ShowSession.resumeUnfinished,
-         openSeconds: Double = 5, retrySeconds: Double = 5,
+         openSeconds: Double = 5, openRetrySeconds: Double = 0.25, closeSeconds: Double = 2, retrySeconds: Double = 5,
          sleep: @escaping @Sendable (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
          note: @escaping @Sendable (String) -> Void = { SessionLog.record($0) }) {
         let file = ShowFile(url: places.showFile)
         self.places = places
-        self.openLibrary = open
+        self.openRoot = open
         self.write = write ?? { try file.write($0) }
         self.resumeChecks = resumeChecks
         self.openSeconds = openSeconds
+        self.openRetrySeconds = openRetrySeconds
+        self.closeSeconds = closeSeconds
         self.retrySeconds = retrySeconds
         self.sleep = sleep
         self.note = note
@@ -81,8 +97,12 @@ public struct ResumeOffer: Equatable, Sendable {
         guard !hasLaunched else { return note("launch ignored: called before") }
         hasLaunched = true
         await openLibraryInTime()
-        let loaded = await loadShow()
+        guard !isClosed else { return }
+        let mayMove = !mayBelongToOtherCopy
+        let loaded = await loadShow(mayMove: mayMove)
+        guard !isClosed else { return }
         status.show = loaded
+        if case .unreadable = loaded { isBadFileInPlace = !mayMove }
         let restored: RestoredShow? = if case .restored(let show) = loaded { show } else { nil }
         startStage(after: restored)
     }
@@ -93,7 +113,8 @@ public struct ResumeOffer: Equatable, Sendable {
         coordinator.controller = controller
         self.controller = controller
         state = controller.state
-        if !isOtherCopyRunning { startSaving() }
+        if mayBelongToOtherCopy { status.isSaving = false } else { startSaving() }
+        noteMissing()
         // First: a saved item may name an asset folder that opening the library has deleted.
         change(controller) { _ in }
         status.isRunning = true
@@ -118,7 +139,7 @@ public struct ResumeOffer: Equatable, Sendable {
         resumeChecksIfDue()
     }
 
-    private func resumeChecksIfDue() {
+    func resumeChecksIfDue() {
         guard hasSettled, !hasResumedChecks, let library else { return }
         hasResumedChecks = true
         Task { [resumeChecks, note] in
@@ -137,11 +158,11 @@ public struct ResumeOffer: Equatable, Sendable {
     // MARK: The show file
 
     /// No time limit: giving up would bring up an empty show, and then save it over the real one.
-    private func loadShow() async -> ShowLoadResult {
-        let (file, isOthers, began) = (places.showFile, isOtherCopyRunning, ContinuousClock.now)
+    private func loadShow(mayMove: Bool) async -> ShowLoadResult {
+        let (file, began) = (places.showFile, ContinuousClock.now)
         let loaded = await withCheckedContinuation { waiter in
             DispatchQueue.global(qos: .userInitiated).async {
-                waiter.resume(returning: isOthers ? Self.look(at: file) : ShowStateStore(fileURL: file).load(now: Date()))
+                waiter.resume(returning: mayMove ? ShowStateStore(fileURL: file).load(now: Date()) : Self.look(at: file))
             }
         }
         let outcome = switch loaded {
@@ -153,7 +174,7 @@ public struct ResumeOffer: Equatable, Sendable {
         return loaded
     }
 
-    /// The file belongs to the other copy of the app: `ShowStateStore.load` would move a bad one away from it.
+    /// The file may belong to another copy of the app: `ShowStateStore.load` would move a bad one away from it.
     private nonisolated static func look(at file: URL) -> ShowLoadResult {
         guard FileManager.default.fileExists(atPath: file.path) else { return .nothingSaved }
         do throws(ShowSnapshotError) {
@@ -164,9 +185,26 @@ public struct ResumeOffer: Equatable, Sendable {
         }
     }
 
-    private var isOtherCopyRunning: Bool { status.library == .failed(.inUse) }
+    /// Whoever has the library has the show file too. While the library does not answer, nobody knows.
+    private var mayBelongToOtherCopy: Bool { status.library == .opening || status.library == .failed(.inUse) }
 
-    private func startSaving() {
+    /// Also writes what changed while nothing was saved. A bad file that was only read is moved aside first.
+    func startSaving() {
+        guard stage.saver == nil, !isMovingFile, !isClosed else { return }
+        guard isBadFileInPlace else { return makeSaver() }
+        status.isSaving = false
+        isMovingFile = true
+        Task {
+            let loaded = await loadShow(mayMove: true)
+            isMovingFile = false
+            if case .unreadable = loaded { status.show = loaded }
+            isBadFileInPlace = false
+            if !mayBelongToOtherCopy { startSaving() }
+        }
+    }
+
+    private func makeSaver() {
+        status.isSaving = true
         stage.saver = ShowSaver(retrySeconds: retrySeconds, write: write, failing: { [weak self] isFailing in
             // The main queue keeps the order of a failure and the recovery after it; two tasks need not.
             DispatchQueue.main.async { [weak self] in
@@ -178,75 +216,31 @@ public struct ResumeOffer: Equatable, Sendable {
         }, sleep: sleep)
     }
 
-    // MARK: The library
-
-    /// Returns with the library's answer or when the time is up. An answer after that is taken as well.
-    private func openLibraryInTime() async {
-        await withCheckedContinuation { waiter in
-            openWaiter = waiter
-            let began = ContinuousClock.now
-            let timer = Task { [weak self, sleep, openSeconds] in
-                guard (try? await sleep(openSeconds)) != nil, let self, openWaiter != nil else { return }
-                note("library open: no answer after \(openSeconds) s, going on without it")
-                stopWaiting()
-            }
-            Task { [weak self, openLibrary, root = places.libraryRoot] in
-                do throws(LibraryError) {
-                    let library = try await openLibrary(root)
-                    let entries = await library.entries
-                    self?.attach(library, entries, since: began)
-                } catch {
-                    self?.libraryFailed(error, since: began)
-                }
-                timer.cancel()
-                self?.stopWaiting()
-            }
-        }
-    }
-
-    private func stopWaiting() {
-        openWaiter?.resume()
-        openWaiter = nil
-    }
-
-    /// In time, or late with the show running: then the show catches up here.
-    private func attach(_ library: Library, _ entries: [LibraryEntry], since began: ContinuousClock.Instant) {
-        self.library = library
-        self.entries = Dictionary(entries.map { ($0.libraryPath, $0) }) { first, _ in first }
-        status.library = .open
-        note("library open: \(entries.count) entries, late=\(openWaiter == nil), \(Self.milliseconds(since: began)) ms")
-        guard status.isRunning else { return } // `launch` does the rest
-        edit { _ in }
-        resumeChecksIfDue()
-    }
-
-    private func libraryFailed(_ error: LibraryError, since began: ContinuousClock.Instant) {
-        status.library = .failed(error)
-        note("library open: failed \(error), late=\(openWaiter == nil), \(Self.milliseconds(since: began)) ms")
-        guard error == .inUse else { return }
-        // The show file belongs to the other copy too.
-        stage.saver = nil
-        status.isSaving = false
-    }
-
     // MARK: Running
 
-    public func send(_ command: OperatorCommand) { send(.command(command)) }
+    public func send(_ command: OperatorCommand) {
+        if case .returnTo(let id, _) = command, let offer, offer.isMissing, offer.item.id == id {
+            return note("resume refused: no entry, item=\(id.rawValue)")
+        }
+        send(.command(command))
+    }
+
     public func send(_ action: InputAction) { send(.input(action)) }
 
     private func send(_ event: ShowEvent) {
-        guard status.isRunning, let controller else { return note("input ignored: not running yet") }
+        guard status.isRunning, let controller else { return note("input ignored: not running") }
         controller.send(event)
     }
 
     /// The only way to change the show. Brings every item up to date with the library on the way, and does not suspend,
     /// so two changes cannot overwrite each other. Not from inside a `StageOutput` call.
     public func edit(_ change: (inout Show) -> Void) {
-        guard status.isRunning, let controller else { return note("edit ignored: not running yet") }
+        guard status.isRunning, let controller else { return note("edit ignored: not running") }
         self.change(controller, change)
     }
 
-    private func change(_ controller: ShowController, _ change: (inout Show) -> Void) {
+    /// True if there was something to change.
+    @discardableResult func change(_ controller: ShowController, _ change: (inout Show) -> Void) -> Bool {
         let old = controller.state.show
         var show = old
         change(&show)
@@ -254,14 +248,30 @@ public struct ResumeOffer: Equatable, Sendable {
         show.situational = show.situational.map(refreshed)
         show.queue = show.queue.map(refreshed)
         show = show.normalized() // as the core will hold it
-        if show != old { controller.send(.showEdited(show)) }
+        // These may have left the show, and can be started all the same.
+        let resumable = resumePoints(controller.state).filter { refreshed($0) != $0 }.map(refreshed)
+        guard show != old || !resumable.isEmpty else { return false }
+        controller.send(.showEdited(show, resumable: resumable))
+        return true
+    }
+
+    private func resumePoints(_ state: ShowState) -> [Item] {
+        [state.interruption?.point.item, state.lastPresented?.item].compactMap(\.self)
+    }
+
+    /// With the library just opened: what the show names and the library does not have is gone.
+    func noteMissing() {
+        guard let entries, let state = controller?.state else { return }
+        let show = state.show
+        let items = show.queue + [show.loop, show.situational].compactMap(\.self) + resumePoints(state)
+        missing.formUnion(items.lazy.map(\.libraryPath).filter { entries[$0] == nil })
     }
 
     /// Without a library, items stay as they were saved. One without an entry stays too, with a red badge: dropping it
     /// would change the operator's queue silently, and it may still play.
     private func refreshed(_ item: Item) -> Item {
-        guard let entries else { return item }
-        if let current = entries[item.libraryPath]?.refresh(item) { return current }
+        if let current = entries?[item.libraryPath]?.refresh(item) { return current }
+        guard missing.contains(item.libraryPath) else { return item }
         var item = item
         item.preflight = Self.missingEntry
         return item
@@ -272,8 +282,10 @@ public struct ResumeOffer: Equatable, Sendable {
         guard let interruption = state.interruption else { return nil }
         let saved = interruption.point.item
         let items = state.show.queue + [state.show.loop, state.show.situational].compactMap(\.self)
-        return ResumeOffer(item: items.first { $0.id == saved.id } ?? refreshed(saved), slide: interruption.point.slide,
-                           savedAt: Date(timeIntervalSince1970: interruption.savedAt), wasStarting: interruption.wasStarting)
+        let item = items.first { $0.id == saved.id } ?? saved
+        return ResumeOffer(item: item, slide: interruption.point.slide,
+                           savedAt: Date(timeIntervalSince1970: interruption.savedAt), wasStarting: interruption.wasStarting,
+                           isMissing: missing.contains(item.libraryPath))
     }
 
     private func record(_ entry: LogEntry, _ new: ShowState) {
@@ -291,7 +303,7 @@ public struct ResumeOffer: Equatable, Sendable {
         settle()
     }
 
-    private static func milliseconds(since began: ContinuousClock.Instant) -> Int64 {
+    static func milliseconds(since began: ContinuousClock.Instant) -> Int64 {
         Int64((ContinuousClock.now - began) / .milliseconds(1))
     }
 }

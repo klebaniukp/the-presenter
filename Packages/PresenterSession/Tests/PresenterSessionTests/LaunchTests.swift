@@ -73,8 +73,8 @@ private func bytes(_ rig: Rig) throws -> Data { try Data(contentsOf: rig.folder.
         rig.session.send(.goNextInQueue)
         rig.session.send(.black)
         rig.session.edit { $0.queue = [] }
-        #expect(rig.journal.values == ["log: input ignored: not running yet", "log: input ignored: not running yet",
-                                       "log: edit ignored: not running yet"])
+        #expect(rig.journal.values == ["log: input ignored: not running", "log: input ignored: not running",
+                                       "log: edit ignored: not running"])
         #expect(!rig.session.status.isRunning)
         await rig.session.launch()
         #expect(rig.session.state.phase == .loop)
@@ -104,8 +104,10 @@ private func bytes(_ rig: Rig) throws -> Data { try Data(contentsOf: rig.folder.
     // MARK: The offer
 
     @Test func theInterruptedDeckIsOfferedAndTaken() async throws {
-        let rig = try await launched(.deckAtThree())
+        let rig = try Rig(.deckAtThree(), open: { _ async throws(LibraryError) in throw .damaged })
+        await rig.session.launch()
         let offer = try #require(rig.session.offer)
+        #expect(!offer.isMissing) // nobody knows
         #expect(offer.item.id == Item.A.id && offer.slide == 3 && !offer.wasStarting)
         #expect(offer.savedAt == Date(timeIntervalSince1970: 1_800_000_000))
         #expect(rig.session.state.phase == .loop)
@@ -174,16 +176,17 @@ private func bytes(_ rig: Rig) throws -> Data { try Data(contentsOf: rig.folder.
         if error == .notWritable { try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: path) }
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path) }
 
-        await rig.session.launch()
+        if error == .inUse { await rig.launchWhileInUse() } else { await rig.session.launch() }
         #expect(rig.session.status.library == .failed(error))
         #expect(rig.session.state.phase == .loop)
+        #expect(rig.session.status.isSaving == (error != .inUse))
         await other?.close()
     }
 
     @Test func theShowFileOfAnotherCopyIsReadAndLeftAlone() async throws {
         let rig = try Rig(.deckAtThree(), open: { _ async throws(LibraryError) in throw .inUse })
         let before = try bytes(rig)
-        await rig.session.launch()
+        await rig.launchWhileInUse()
         #expect(rig.session.status.library == .failed(.inUse))
         #expect(rig.session.state.phase == .loop)
         #expect(!rig.session.status.isSaving)
@@ -198,14 +201,14 @@ private func bytes(_ rig: Rig) throws -> Data { try Data(contentsOf: rig.folder.
     @Test func aBadShowFileOfAnotherCopyIsNotMoved() async throws {
         let rig = try Rig(open: { _ async throws(LibraryError) in throw .inUse })
         try Data("no".utf8).write(to: rig.folder.showFile)
-        await rig.session.launch()
+        await rig.launchWhileInUse()
         #expect(rig.session.status.show == .unreadable(.corrupt, movedTo: nil))
         #expect(rig.session.status.isRunning)
         #expect(rig.session.state.phase == .black)
         #expect(try rig.folder.names() == ["show.json"])
 
         let none = try Rig(open: { _ async throws(LibraryError) in throw .inUse })
-        await none.session.launch()
+        await none.launchWhileInUse()
         #expect(none.session.status.show == .nothingSaved)
     }
 
@@ -231,7 +234,7 @@ private func bytes(_ rig: Rig) throws -> Data { try Data(contentsOf: rig.folder.
         #expect(rig.session.state.show == Show.fixture)
         #expect(rig.logs("library open: no answer after 5.0 s"))
         #expect(!rig.calls.contains("resume"))
-        await eventually("saved") { rig.saved.values.last == rig.session.state }
+        #expect(!rig.session.status.isSaving) // another copy may have the show file
 
         let playback = rig.session.state.playback?.id
         gate.open()
@@ -242,27 +245,34 @@ private func bytes(_ rig: Rig) throws -> Data { try Data(contentsOf: rig.folder.
         #expect(rig.session.state.show.queue[0].preflight.status == .red) // caught up: the entry is not there
         #expect(rig.session.state.playback?.id == playback) // the stage went on
         #expect(rig.calls.count { $0 == "resume" } == 1)
+        #expect(rig.session.status.isSaving)
+        await eventually("saved") { rig.saved.values.last == rig.session.state }
     }
 
-    @Test func aStalledOpenThatThenFindsAnotherCopyStopsSaving() async throws {
+    /// The show file is the other copy's from the start, though that is only known later.
+    @Test(arguments: [true, false]) func aStalledOpenThatThenFindsAnotherCopyHasTouchedNothing(_ isReadable: Bool) async throws {
         let gate = Gate()
         let rig = try Rig(.after([.command(.goLoop), nil]), open: { _ async throws(LibraryError) in
             gate.block()
             throw .inUse
         })
+        if !isReadable { try Data("no".utf8).write(to: rig.folder.showFile) }
+        let before = try bytes(rig)
         let launch = Task { await rig.session.launch() }
         await eventually("time runs") { rig.clock.pending == [5] }
         rig.clock.pass(5)
         await launch.value
-        await eventually("saved") { rig.saved.values.last == rig.session.state }
+        rig.session.edit { $0.loop = .L }
+        rig.session.send(.goLoop)
+        #expect(rig.session.state.phase == .loop)
         gate.open()
         await eventually("failed late") { rig.session.status.library == .failed(.inUse) }
+        rig.session.send(.black)
         #expect(!rig.session.status.isSaving)
-        let count = rig.saved.values.count
-        rig.session.send(.goNextInQueue)
-        #expect(rig.session.state.phase == .presenting)
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(rig.saved.values.count == count)
+        try await Task.sleep(for: .milliseconds(50)) // a save would have been written by now
+        #expect(rig.saved.values.isEmpty)
+        #expect(try bytes(rig) == before)
+        #expect(try rig.folder.names().filter { $0.hasPrefix("show") } == ["show.json"])
     }
 
     @Test func checksThatCannotBeResumedDoNotTouchTheStage() async throws {

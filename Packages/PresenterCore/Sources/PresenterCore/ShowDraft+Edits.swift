@@ -30,6 +30,14 @@ extension ShowDraft {
             begin(transition.to.source, transition.to.item, slide: transition.to.position.slide)
         }
     }
+
+    /// So that a deck that has left the show is not started from what its copy said when it left.
+    mutating func refreshResumePoints(from items: [Item]) {
+        for item in items {
+            if state.interruption?.point.item.id == item.id { state.interruption?.point.item = item }
+            if state.lastPresented?.item.id == item.id { state.lastPresented?.item = item }
+        }
+    }
 }
 
 private extension Playback {

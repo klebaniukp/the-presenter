@@ -12,7 +12,9 @@ public enum ShowReducer {
         case .command(let command): draft.handle(command)
         case .player(let id, let playerEvent): draft.handle(playerEvent, from: id)
         case .timerFired(let timer): draft.handleTimer(timer)
-        case .showEdited(let show): draft.replaceShow(with: show)
+        case .showEdited(let show, let resumable):
+            draft.replaceShow(with: show)
+            draft.refreshResumePoints(from: resumable)
         case .preloadFailed(let id, let reason): draft.preloadFailed(id, reason: reason)
         }
         draft.updatePreload()
