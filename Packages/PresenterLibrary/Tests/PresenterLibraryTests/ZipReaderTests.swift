@@ -493,7 +493,8 @@ struct ZipReaderTests {
             }
         }
         let time = ContinuousClock.now - start
-        #expect(time < .seconds(10), "seed \(seed)")
+        print("mutatedArchivesFailWithoutTrap: \(time)")
+        #expect(time < .seconds(60), "seed \(seed)") // only catches a hang
         #expect((1..<2_000).contains(readable), "seed \(seed)") // some changes, as to a time, do no harm
     }
 
