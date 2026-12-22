@@ -128,9 +128,9 @@ Open: "on the output display" in the acceptance line. There is no output window 
 ### M7 Library, ingest and preflight (`PresenterLibrary`)
 - [x] Import via drag-and-drop / file panel; copy into library folder, checksum, never play from source location. (The library side; drag-and-drop and the file panel come with M8.)
 - [ ] Generate thumbnails + safe-mode assets (via engines' export for PPTX/KEY, PDFKit for PDF, AVAssetImageGenerator for video). (Done for PDF, images and video; PPTX and Keynote wait for the engines, M5 and M6.)
-- [ ] Preflight: PPTX fonts (theme + runs) vs installed (CoreText), embedded fonts, linked media, macros, external links; video codec check (flag HEVC/WMV etc.), file size; Keynote: open off-screen and catch warnings. (All but Keynote's own warnings, which wait for M5: a Keynote deck stays unchecked.)
+- [ ] Preflight: PPTX fonts (theme + runs) vs installed (CoreText), embedded fonts, linked media, macros, external links; video codec check (flag HEVC/WMV etc.), file size; Keynote: open off-screen and catch warnings. (All but Keynote's own warnings, which wait for M5: a Keynote deck stays unchecked.) (2026-12-22: video, sound and scripts inside PDF files are now detected too; `work-tracker/pdf-embedded-media/`.)
 - [x] Badge: green/amber/red + human-readable issues. (Shown to the operator in M8.)
-- [ ] Optional font install (user scope) and video transcode to H.264. (Follow-up issues: both change something for the user and need UI.)
+- [ ] Optional font install (user scope) and video transcode to H.264. (Follow-up issues: both change something for the user and need UI.) (2026-12-22: a command-line font check and Aptos install for a show computer exist, `docs/SHOW_COMPUTER.md`; the install has not been run for real.)
 - **Acceptance:** importing a 50 MB PPTX completes preflight + thumbnails in reasonable time (target < 30 s) without blocking the UI; issues show in the queue.
 
 Open: the acceptance line. The time is measured with a generated 50 MB deck and covers the file checks only; a real deck with its thumbnails needs the PowerPoint export (M6). There is no UI yet, so "without blocking the UI" is tested only for the main actor, and "show in the queue" waits for M8.
@@ -143,7 +143,7 @@ Open: the acceptance line. The time is measured with a generated 50 MB deck and 
 - **Acceptance:** an operator can run a full show from this UI without touching PowerPoint or Keynote.
 
 ### M9 Persistence, recovery, watchdog
-- [ ] Restore last show state on launch; "resume at slide N" prompt.
+- [ ] Restore last show state on launch; "resume at slide N" prompt. (2026-12-22: the headless part is built in `Packages/PresenterSession`: restore at launch, refresh from the library, the resume offer as data, saving on every transition. The prompt itself waits for M8; nothing uses the layer yet. Notes: `work-tracker/M9-restore/`.)
 - [ ] Engine watchdog: detect PowerPoint/Keynote crash or hang → curtain → safe mode at the same slide → try to relaunch engine in background.
 - [ ] Presenter crash → relaunch (login item / launch agent optional) restores output within seconds.
 - **Acceptance:** killing PowerPoint mid-deck keeps the audience on the correct slide (safe mode) with < 2 s disruption.
