@@ -65,6 +65,11 @@ func selfCheck() -> Int32 {
 /// Only checks; this never prompts.
 private func hasPermission() -> Bool { IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted }
 
+/// Accessibility, which a tap that can discard events needs. Only checks; this never prompts.
+private func hasAccessibility() -> Bool {
+    IOHIDCheckAccess(kIOHIDRequestTypePostEvent) == kIOHIDAccessTypeGranted
+}
+
 func showAccess(ask: Bool) -> Int32 {
     // The only call in the tool that is meant to prompt.
     if ask { _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent) }
@@ -99,14 +104,14 @@ func runCapture(_ command: Command, runs: URL) throws -> Int32 {
     do {
         let profile: Profile? =
             switch command {
-            case .exits(let alias, _, _), .listen(let alias, _, _), .seize(let alias, _, _):
+            case .exits(let alias, _, _), .listen(let alias, _, _), .seize(let alias, _, _), .tap(let alias, _, _, _):
                 try readProfile(alias, in: runs)
             default: nil
             }
         clearance = try preflight(
             command, asRoot: geteuid() == 0, profile: profile, records: try RunLog.read(directory: runs).records,
             mappingSet: { readMappingSet(vendor: profile?.vendor, product: profile?.product) },
-            permission: hasPermission)
+            permission: hasPermission, accessibility: hasAccessibility)
     } catch let stop as Stop {
         printError(stop.message)
         return stop.code
@@ -118,13 +123,19 @@ func runCapture(_ command: Command, runs: URL) throws -> Int32 {
     let name = CommandLine.arguments.dropFirst().first ?? ""
     let log = try RunLog(directory: runs, command: name)
     runSession(
-        clearance, registry: SystemRegistry(), devices: { HIDCapture(queue: $0) }, log: log, folder: runs,
+        clearance, registry: SystemRegistry(), devices: { HIDCapture(queue: $0) }, tap: { EventTap($0) }, log: log,
+        folder: runs,
         mappingSet: { readMappingSet(vendor: clearance.profile?.vendor, product: clearance.profile?.product) })
 }
 
 /// The tool's half of `note 0`, from this new process. Nil if the run is no exit run.
 func checkExit(run: String, records: [Record]) -> Record? {
     let registry = SystemRegistry()
+    let hadTap = records.contains { $0.row == "0" && $0.run == run && $0.condition.route.hasPrefix("tap/") }
     return exitCheck(
-        run: run, records: records, processStart: processStart, clientsLeft: { registry.clientCount(ofProcess: $0) })
+        run: run, records: records, processStart: processStart,
+        clientsLeft: { pid in
+            // A list that cannot be read does not show that the tap is gone.
+            registry.clientCount(ofProcess: pid) + (hadTap ? eventTaps(ofProcess: pid)?.count ?? 1 : 0)
+        })
 }
