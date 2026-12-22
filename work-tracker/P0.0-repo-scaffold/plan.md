@@ -1,4 +1,4 @@
-Status: in progress (started 2026-12-22)
+Status: implemented and reviewed 2026-12-22; four stacked pull requests open, waiting for the owner to merge
 
 # P0.0 Repo scaffold
 
