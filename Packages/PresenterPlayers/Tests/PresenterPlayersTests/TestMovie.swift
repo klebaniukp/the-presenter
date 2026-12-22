@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreGraphics
 import Foundation
+import VideoToolbox
 
 /// Makes small H.264 clips and other media files in a folder of its own, which `remove()` deletes.
 struct TestMovie {
@@ -112,10 +113,17 @@ struct TestMovie {
         let url = folder.appendingPathComponent("\(UUID().uuidString).\(layout == .fragmentedMP4 ? "mp4" : "mov")")
         let writer = try AVAssetWriter(outputURL: url, fileType: layout == .fragmentedMP4 ? .mp4 : .mov)
         writer.shouldOptimizeForNetworkUse = layout == .indexFirst
-        if layout == .fragmentedMP4 { writer.movieFragmentInterval = CMTime(value: 1, timescale: 5) }
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+        var settings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
-        ])
+        ]
+        if layout == .fragmentedMP4 {
+            writer.movieFragmentInterval = CMTime(value: 1, timescale: 5)
+            // With the hardware encoder, writing fragments fails now and then (error -16341) while anything else on
+            // the Mac encodes: another test, a HEIC picture, another process. The software encoder does not.
+            settings[AVVideoEncoderSpecificationKey] =
+                [kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: false]
+        }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         input.expectsMediaDataInRealTime = false
         input.transform = transform
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
