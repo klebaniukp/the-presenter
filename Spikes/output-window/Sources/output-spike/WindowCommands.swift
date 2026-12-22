@@ -153,7 +153,7 @@ private func perform(
         guard let capturing else { preconditionFailure("capture without permission") }
         try await capture(
             session, engine: engine, enginePID: enginePID, level: limited(level), permit: capturing.permit,
-            stream: capturing.stream, framesIn: runs)
+            stream: capturing.stream, scale: pixelScale(of: session.startDisplay.id), framesIn: runs)
     case .help, .displays, .table, .selfCheck, .note:
         preconditionFailure("not a window command")
     }

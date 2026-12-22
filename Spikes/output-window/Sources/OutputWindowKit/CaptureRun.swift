@@ -7,14 +7,20 @@ public protocol CaptureStream: AnyObject {
     var now: Double { get }
     /// Why the stream stopped by itself; nil while it runs.
     var failure: String? { get }
-    /// Starts capturing the window at its native pixels, which are returned.
-    func start(windowID: Int, _ permit: CapturePermit) async throws -> PixelSize
+    /// Where the frames could not be drawn, since the start.
+    var layerFailures: LayerFailures { get }
+    /// Starts capturing the window at its native pixels.
+    func start(windowID: Int, _ permit: CapturePermit) async throws
     /// Forgets every frame so far.
     func reset()
     /// Ends the capture and returns the frames since the last `reset`. Again, it returns the same.
     @discardableResult func stop() -> [CapturedFrame]
-    /// Writes the first and the last complete frame since `reset` as PNG. False if there was none.
-    func save(first: URL, last: URL) throws -> Bool
+    /// Writes the first or the last complete frame since `reset` as PNG. False if there is none.
+    func save(_ frame: KeptFrame, to url: URL) throws -> Bool
+}
+
+public enum KeptFrame: Sendable {
+    case first, last
 }
 
 /// Seconds without a window of ours, for the owner to go to the slide with the video.
@@ -24,11 +30,12 @@ private let pictureSettling = 1.0
 private let captureTime = 20.0
 
 /// Rows 13 to 15, the rows of the session's run, in that order. Like the other measurements it has to
-/// run inside `measure`. The frames are saved only if the whole measurement was made.
+/// run inside `measure`. The frames are saved only if the whole measurement was made. `scale`: pixels
+/// per point of the target display, not taken from ScreenCaptureKit; nil if unknown.
 @MainActor
 public func capture(
     _ session: OutputSession, engine: Engine, enginePID: Int, level: Int, permit: CapturePermit,
-    stream: any CaptureStream, framesIn directory: URL
+    stream: any CaptureStream, scale: Double?, framesIn directory: URL
 ) async throws {
     let run = session.run
     func lose(_ reason: String) throws {
@@ -37,6 +44,9 @@ public func capture(
     }
 
     let baseline = session.desktop.windows()
+    run.say(
+        "The video must keep playing for the whole measurement: one of at least 40 s, or a loop. "
+            + "Let it play until the copy is gone.")
     run.say("Start the \(engine.name) show now. If it is running already, end it and start it again.")
     let show: Window
     switch await waitForShow(session, engine: engine, enginePID: enginePID, baseline: baseline) {
@@ -74,9 +84,15 @@ public func capture(
     run.say("Show found: layer \(show.layer). Go to the slide with the video; the copy appears in 10 s.")
     guard try await watch(slideTime) else { return }
 
+    // For row 15, from the window list: what the capture should have, whatever the stream says.
+    let bounds = session.desktop.windows().first { $0.id == show.id }?.bounds ?? show.bounds
+    let native = scale.map {
+        PixelSize(width: Int((bounds.width * $0).rounded()), height: Int((bounds.height * $0).rounded()))
+    }
+
     // The window first: the time limit then also covers a stream that never starts.
     try session.prepareWindow(level: level)
-    let native = try await stream.start(windowID: show.id, permit)
+    try await stream.start(windowID: show.id, permit)
     defer { stream.stop() }
     session.orderIn()
     guard try await watch(pictureSettling) else { return }
@@ -100,22 +116,25 @@ public func capture(
 
     // Before `finish`: after that the process has one second left.
     let files = frameFiles(in: directory, run: run.sink.id)
-    var unsaved = ""
-    do {
-        if try stream.save(first: files.first, last: files.last) {
-            run.say("Saved \(files.first.lastPathComponent) and \(files.last.lastPathComponent) in runs/.")
-            run.say("They show your slides: delete them after the session.")
-        } else {
-            unsaved = "no frame saved"
+    var written = 0
+    var failed = false
+    for (frame, file) in [(KeptFrame.first, files.first), (.last, files.last)] {
+        do {
+            guard try stream.save(frame, to: file) else { continue }
+            written += 1
+            run.say("Saved \(file.lastPathComponent) in runs/.")
+        } catch {
+            failed = true
+            run.say("\(file.lastPathComponent) could not be saved: \(error)")
         }
-    } catch {
-        run.say("The frames could not be saved: \(error)")
-        unsaved = "no frame saved"
     }
+    // A write that failed may have left part of a file.
+    if written > 0 || failed { run.say("Delete the .png files in runs/ after the session: they show your slides.") }
     session.finish()
 
     var outcomes = captureOutcomes(
-        frames, from: start, to: end, native: native, samples: samples, hidden: hidden)
-    if outcomes[2].note.isEmpty { outcomes[2].note = unsaved }
+        frames, from: start, to: end, native: native, samples: samples, hidden: hidden,
+        layerFailures: stream.layerFailures)
+    if outcomes[2].note.isEmpty, written < 2 { outcomes[2].note = "\(written) of 2 frames saved" }
     for (row, outcome) in zip(run.rows, outcomes) { try run.finish(row, outcome) }
 }
