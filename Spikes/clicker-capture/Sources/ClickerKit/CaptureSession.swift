@@ -215,7 +215,7 @@ public final class CaptureSession: @unchecked Sendable {
         phase = .typing
         openKeyboards(world.registry.interfaces())
         guard !opened.isEmpty else { return end(.failed("no keyboard could be opened")) }
-        world.say("Type go and press Return on the keyboard you will keep.")
+        world.say("Type go and press Return on the keyboard you will keep. You have \(TimeLimit.standard.seconds) s.")
     }
 
     /// `receivedAt`: the mach clock when the callback ran.
@@ -424,7 +424,8 @@ public final class CaptureSession: @unchecked Sendable {
         }
         guard !captured.isEmpty else { return end(.failed("the clicker was disconnected")) }
         phase = .learning
-        world.say("The clicker: \(members.compactMap(\.name).first ?? "no name")")
+        let name = members.compactMap(\.name).first ?? "no name"
+        world.say("The clicker: \(name). Open shared for \(clearance.limit.seconds) s.")
         world.say(learning.prompt)
     }
 

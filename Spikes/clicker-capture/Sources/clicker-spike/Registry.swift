@@ -1,4 +1,5 @@
 import ClickerKit
+import CryptoKit
 import Foundation
 import IOKit
 import IOKit.hid
@@ -23,6 +24,7 @@ struct SystemRegistry: DeviceRegistry {
                     usage($0[kIOHIDDeviceUsagePageKey] as? Int, $0[kIOHIDDeviceUsageKey] as? Int)
                 },
                 elements: elements(property(entry, kIOHIDElementKey)),
+                descriptor: (property(entry, kIOHIDReportDescriptorKey) as? Data).map(digest),
                 name: property(entry, kIOHIDProductKey) as? String)
         }
     }
@@ -78,6 +80,10 @@ struct SystemRegistry: DeviceRegistry {
     private func usage(_ page: Int?, _ id: Int?) -> Usage? {
         guard let page, let id else { return nil }
         return Usage(page: UInt32(truncatingIfNeeded: page), id: UInt32(truncatingIfNeeded: id))
+    }
+
+    private func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     /// Every usage of the element list, once. On macOS 26.7 it names collections and reports only, not the

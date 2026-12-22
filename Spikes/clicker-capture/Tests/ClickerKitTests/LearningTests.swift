@@ -214,6 +214,9 @@ private func changed(_ key: String, to value: Any?) throws -> Data {
 }
 
 @Test func aFileWithoutInterfacesMeansLearnAgain() throws {
+    // As it was stored before the shape had a descriptor.
+    let old: [Any] = [["primary": ["page": 1, "id": 6], "usages": [["page": 1, "id": 6]], "elements": [Any]()]]
+    #expect(throws: ProfileProblem.learnAgain) { try Profile.read(changed("senders", to: old)) }
     for data in [try changed("senders", to: nil), try changed("senders", to: [Any]()), Data("{".utf8), Data()] {
         #expect(throws: ProfileProblem.learnAgain) { try Profile.read(data) }
     }

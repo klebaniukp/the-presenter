@@ -2,11 +2,7 @@ import ClickerKit
 import Foundation
 import IOKit.hid
 import IOKit.hidsystem
-
-/// Written at once, without a buffer, and without a crash if Terminal is gone.
-@Sendable func say(_ text: String) {
-    try? FileHandle.standardOutput.write(contentsOf: Data((text + "\n").utf8))
-}
+import SpikeRun
 
 // MARK: Commands that open nothing
 
@@ -22,7 +18,10 @@ func listDevices(elements: Bool) {
             let usages = interface.usages.map(hex).joined(separator: " ")
             say("  interface \(interface.primary.map(hex) ?? "none"), usages \(usages.isEmpty ? "none" : usages)")
             for client in registry.clients(of: interface.registryID) { say("    client: \(client.text)") }
-            if elements { say("    elements: \(interface.elements.map(hex).joined(separator: " "))") }
+            if elements {
+                say("    elements: \(interface.elements.map(hex).joined(separator: " "))")
+                say("    descriptor: \(interface.descriptor.map { String($0.prefix(8)) } ?? "not readable")")
+            }
         }
         if let refusal = deviceRefusal(members) {
             say("  refused: \(refusal.rawValue)")
@@ -46,6 +45,7 @@ func selfCheck() -> Int32 {
     let guardResult = holes.isEmpty ? "all refused without a proven keyboard" : "HOLES"
     say("guard: \(groups(all).count) devices, \(all.count) interfaces, \(guardResult)")
     for hole in holes { say("  \(hole)") }
+    say("descriptors: \(all.count { $0.descriptor != nil }) of \(all.count) readable")
     let signals = SystemExits.signalsNotAsRuled()
     say("signals: \(signals.isEmpty ? "as ruled" : "WRONG for \(signals)")")
     let bounds = TimeLimit.allowed
@@ -92,9 +92,8 @@ private func readProfile(_ alias: String, in runs: URL) throws -> Profile? {
     return try Profile.read(data)
 }
 
-/// Checks everything, arms the exits, and only then opens the first device. Does not return once the
-/// run has begun: the process ends with it. Not on the main actor, nor is `readLines`: their closures run
-/// on the capture queue, and one that belonged to the main actor would trap there.
+/// Checks everything; `runSession` then arms the exits, and only then opens the first device. Returns only
+/// if the command is refused: otherwise the process ends with the run.
 func runCapture(_ command: Command, runs: URL) throws -> Int32 {
     let clearance: Clearance
     do {
@@ -118,55 +117,9 @@ func runCapture(_ command: Command, runs: URL) throws -> Int32 {
 
     let name = CommandLine.arguments.dropFirst().first ?? ""
     let log = try RunLog(directory: runs, command: name)
-    let exits = SystemExits()
-    let capture = HIDCapture(queue: exits.capture)
-    var timebase = mach_timebase_info_data_t()
-    mach_timebase_info(&timebase)
-    let session = CaptureSession(
-        clearance,
-        CaptureSession.Surroundings(
-            registry: SystemRegistry(), opener: capture, clock: SystemClock(), sources: exits, sink: log, pid: getpid(),
-            timebase: (timebase.numer, timebase.denom), say: say,
-            save: { profile in
-                let encoder = JSONEncoder()
-                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                try encoder.encode(profile).write(to: runs.appending(path: "\(profile.alias).json"), options: .atomic)
-            },
-            mappingSet: {
-                readMappingSet(vendor: clearance.profile?.vendor, product: clearance.profile?.product)
-            },
-            block: { while true { sleep(60) } },
-            crash: { abort() },
-            done: { code in
-                // What was typed for the proof must not run as a command in the shell.
-                tcflush(STDIN_FILENO, TCIFLUSH)
-                _exit(code)
-            }))
-    exits.repeating(every: .milliseconds(250), on: exits.capture) { session.tick() }
-    readLines(on: exits) { session.line($0) }
-    exits.capture.async {
-        capture.start(
-            onEvent: { session.handle($0, receivedAt: $1) }, onChange: { session.devicesChanged() })
-        session.start()
-    }
-    exits.capture.activate()
-    dispatchMain()
-}
-
-/// Lines typed in Terminal, on the capture queue.
-private func readLines(on exits: SystemExits, _ action: @escaping @Sendable (String) -> Void) {
-    let input = DispatchSource.makeReadSource(fileDescriptor: STDIN_FILENO, queue: exits.capture)
-    input.setEventHandler { [weak input] in
-        var buffer = [UInt8](repeating: 0, count: 1024)
-        let count = read(STDIN_FILENO, &buffer, buffer.count)
-        guard count > 0 else {
-            input?.cancel()
-            return
-        }
-        for line in String(decoding: buffer[..<count], as: UTF8.self).split(separator: "\n") { action(String(line)) }
-    }
-    input.resume()
-    exits.keep(input)
+    runSession(
+        clearance, registry: SystemRegistry(), devices: { HIDCapture(queue: $0) }, log: log, folder: runs,
+        mappingSet: { readMappingSet(vendor: clearance.profile?.vendor, product: clearance.profile?.product) })
 }
 
 /// The tool's half of `note 0`, from this new process. Nil if the run is no exit run.

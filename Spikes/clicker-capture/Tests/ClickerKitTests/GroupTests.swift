@@ -41,12 +41,13 @@ func anyDifferenceMakesAnotherThing(other: Interface) {
 
 @Test func aShapeSurvivesAReplug() {
     #expect(InterfaceShape(of: clicker) == InterfaceShape(of: interface(9, location: 7, name: "other")))
-    #expect(InterfaceShape(of: clicker) == InterfaceShape(of: interface(9, elements: clickerChords.reversed())))
+    #expect(InterfaceShape(of: clicker) == InterfaceShape(of: interface(9, elements: [key(0x4E)])))
 }
 
 @Test(arguments: [
     interface(1, primary: consumerPrimary), interface(1, primary: nil),
-    interface(1, usages: [keyboardPrimary, consumerPrimary]), interface(1, elements: [key(0x4E)]),
+    interface(1, usages: [keyboardPrimary, consumerPrimary]), interface(1, descriptor: "other keys"),
+    interface(1, descriptor: nil),
 ])
 func anotherDescriptionIsAnotherShape(other: Interface) {
     #expect(InterfaceShape(of: clicker) != InterfaceShape(of: other))

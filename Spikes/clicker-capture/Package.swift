@@ -6,7 +6,10 @@ let package = Package(
     platforms: [.macOS(.v14)],
     targets: [
         .target(name: "ClickerKit"),
-        .executableTarget(name: "clicker-spike", dependencies: ["ClickerKit"]),
+        // Neither SpikeRun nor exit-harness imports IOKit or CoreGraphics: the harness cannot open a device.
+        .target(name: "SpikeRun", dependencies: ["ClickerKit"]),
+        .executableTarget(name: "clicker-spike", dependencies: ["ClickerKit", "SpikeRun"]),
+        .executableTarget(name: "exit-harness", dependencies: ["ClickerKit", "SpikeRun"]),
         .testTarget(name: "ClickerKitTests", dependencies: ["ClickerKit"]),
     ],
     swiftLanguageModes: [.v6]

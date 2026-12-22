@@ -2,11 +2,12 @@ import ClickerKit
 import Foundation
 import IOKit
 import IOKit.hid
+import SpikeRun
 
 /// Opens and closes devices for `CaptureSession`, which decides all of it. The only file that opens one.
 ///
 /// Unchecked: everything is touched on the capture queue only, where the callbacks also run.
-final class HIDCapture: DeviceOpener, @unchecked Sendable {
+final class HIDCapture: LiveDevices, @unchecked Sendable {
     private final class Device {
         let ref: IOHIDDevice
         let id: UInt64

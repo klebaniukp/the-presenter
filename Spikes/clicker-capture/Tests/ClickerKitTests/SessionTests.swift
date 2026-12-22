@@ -354,6 +354,68 @@ func aStartThatCannotBeLoggedOpensNothing(command: Command) throws {
     #expect(exitRunState(world.records) == .notMeasured)
 }
 
+// MARK: Interfaces that differ only in their keys
+
+@Test func theDescriptorTellsWhichKeyboardInterfaceIsSeized() throws {
+    let world = World()
+    world.connected = [laptop, clicker, interface(2, descriptor: "other keys")]
+    _ = try seize(world)
+    #expect(world.exclusiveOpens == [1])
+}
+
+@Test(arguments: ["clicker keys", nil])
+func interfacesThatCannotBeToldApartAreNotSeized(descriptor: String?) throws {
+    let twins = [interface(1, descriptor: descriptor), interface(2, descriptor: descriptor)]
+    let world = World()
+    world.connected = [laptop] + twins
+    _ = try seize(world, profile: profile(senders: [twins[0]]))
+    #expect(world.exclusiveOpens.isEmpty)
+    #expect(world.records("3").first?.note == "refused: interfaceUnclear")
+}
+
+@Test func aChangedDescriptorOnReturnIsNotSeized() throws {
+    let world = try seize()
+    world.connect([laptop])
+    world.connect([laptop, interface(7, descriptor: "other keys")])
+    #expect(world.exclusiveOpens == [1])
+    #expect(world.said.last == "Not seized again yet: interfaceMissing")
+}
+
+// MARK: The two limits
+
+@Test func thePreparationEndsAfterAMinuteWithNothingEverSeized() throws {
+    let world = World()
+    world.start(try cleared(.seize(alias: "C1", exit: nil, RunOptions(seconds: 300))))
+    #expect(world.said.last?.hasSuffix("You have 60 s.") == true)
+    world.typeGo()
+    world.advance(59.4)
+    #expect(world.openNow == [1, 100])
+    world.advance(0.4)
+    #expect(world.openNow.isEmpty)
+    #expect(world.exclusiveOpens.isEmpty)
+}
+
+@Test func theLongestRunHoldsTheClickerOnlyWithinItsSeconds() throws {
+    let world = World()
+    world.start(try cleared(.seize(alias: "C1", exit: nil, RunOptions(seconds: 300))))
+    world.advance(55)
+    world.whileOpening = { _ in
+        // Not before the second limit runs.
+        if world.requests.last?.options == 1 { #expect(world.said.contains { $0.hasPrefix("Your keyboard") }) }
+    }
+    world.prove()
+    let from = world.steady
+    #expect(world.exclusiveOpens == [1])
+    #expect(world.said.contains("Open exclusively for 300 s."))
+    world.advance(150)
+    world.connect([laptop])
+    world.connect([laptop, interface(7)])
+    #expect(world.openOptionsOf[7] == 1)
+    // The return does not start the limit again.
+    while !world.openNow.isEmpty, world.steady < 1000 { world.advance(0.1) }
+    #expect(world.steady - from <= 300.2)
+}
+
 // MARK: Seizing again
 
 @Test func aClickerThatComesBackIsSeizedAgain() throws {
@@ -661,13 +723,28 @@ func theOutsideCheckOfAnExit(_ test: CheckCase) throws {
 
 // MARK: The source
 
+private let sourceFolder = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().appending(path: "Sources")
+
+private func source(of folder: URL) throws -> String {
+    try #require(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil))
+        .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+        .map { try String(contentsOf: $0, encoding: .utf8) }.joined(separator: "\n")
+}
+
+/// So the exit harness cannot open a device, create a tap or ask for a permission.
+@Test(arguments: ["ClickerKit", "SpikeRun", "exit-harness"])
+func onlyTheToolItselfCanReachADevice(target: String) throws {
+    let text = try source(of: sourceFolder.appending(path: target))
+    let imports = Set(text.split(separator: "\n").filter { $0.contains(/^\s*(@\w+\s+)*(public\s+)?import\s/) })
+    #expect(!imports.isEmpty)
+    #expect(imports.isSubset(of: ["import ClickerKit", "import Foundation", "import SpikeRun"]))
+    #expect(!text.contains("dlopen") && !text.contains("dlsym"))
+}
+
 /// The tool itself is not under test, so this counts what must be there once, or not at all.
 @Test func thereIsOnePlaceThatOpensADevice() throws {
-    let sources = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().appending(path: "Sources")
-    let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
-        .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
-    let text = try files.map { try String(contentsOf: $0, encoding: .utf8) }.joined()
+    let text = try source(of: sourceFolder)
     func count(_ part: String) -> Int { text.components(separatedBy: part).count - 1 }
     #expect(count("IOHIDDeviceOpen(") == 1)
     #expect(count("kIOHIDOptionsTypeSeizeDevice") == 1)
