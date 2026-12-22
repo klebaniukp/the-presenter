@@ -126,12 +126,14 @@ Open: "on the output display" in the acceptance line. There is no output window 
 - **Acceptance:** same as M5 with PPTX decks incl. animations and embedded video.
 
 ### M7 Library, ingest and preflight (`PresenterLibrary`)
-- [ ] Import via drag-and-drop / file panel; copy into library folder, checksum, never play from source location.
-- [ ] Generate thumbnails + safe-mode assets (via engines' export for PPTX/KEY, PDFKit for PDF, AVAssetImageGenerator for video).
-- [ ] Preflight: PPTX fonts (theme + runs) vs installed (CoreText), embedded fonts, linked media, macros, external links; video codec check (flag HEVC/WMV etc.), file size; Keynote: open off-screen and catch warnings.
-- [ ] Badge: green/amber/red + human-readable issues.
-- [ ] Optional font install (user scope) and video transcode to H.264.
+- [x] Import via drag-and-drop / file panel; copy into library folder, checksum, never play from source location. (The library side; drag-and-drop and the file panel come with M8.)
+- [ ] Generate thumbnails + safe-mode assets (via engines' export for PPTX/KEY, PDFKit for PDF, AVAssetImageGenerator for video). (Done for PDF, images and video; PPTX and Keynote wait for the engines, M5 and M6.)
+- [ ] Preflight: PPTX fonts (theme + runs) vs installed (CoreText), embedded fonts, linked media, macros, external links; video codec check (flag HEVC/WMV etc.), file size; Keynote: open off-screen and catch warnings. (All but Keynote's own warnings, which wait for M5: a Keynote deck stays unchecked.)
+- [x] Badge: green/amber/red + human-readable issues. (Shown to the operator in M8.)
+- [ ] Optional font install (user scope) and video transcode to H.264. (Follow-up issues: both change something for the user and need UI.)
 - **Acceptance:** importing a 50 MB PPTX completes preflight + thumbnails in reasonable time (target < 30 s) without blocking the UI; issues show in the queue.
+
+Open: the acceptance line. The time is measured with a generated 50 MB deck and covers the file checks only; a real deck with its thumbnails needs the PowerPoint export (M6). There is no UI yet, so "without blocking the UI" is tested only for the main actor, and "show in the queue" waits for M8.
 
 ### M8 Operator UI + presenter view (`App`)
 - [ ] Control window: library, show setup (loop, situational, queue), drag to reorder, per-item end-of-deck policy, preflight badges.

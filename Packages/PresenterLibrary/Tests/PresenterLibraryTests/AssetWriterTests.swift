@@ -12,7 +12,7 @@ import Testing
 
 private struct FixtureFailed: Error {}
 
-private struct Colour: CustomStringConvertible {
+struct Colour: CustomStringConvertible {
     var red: Int, green: Int, blue: Int
     static let red = Colour(red: 255, green: 0, blue: 0)
     static let green = Colour(red: 0, green: 255, blue: 0)
@@ -30,7 +30,7 @@ private struct Colour: CustomStringConvertible {
 }
 
 /// The pixels of a picture as sRGB, origin top left.
-private struct Pixels: CustomReflectable {
+struct Pixels: CustomReflectable {
     let width: Int, height: Int
     private let bytes: [UInt8]
 
@@ -70,7 +70,7 @@ private struct Pixels: CustomReflectable {
     }
 }
 
-private func picture(at url: URL) throws -> CGImage {
+func picture(at url: URL) throws -> CGImage {
     let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil), "no picture \(url.lastPathComponent)")
     return try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
 }
@@ -104,7 +104,7 @@ private func writeText(_ text: String, at point: CGPoint, on context: CGContext)
 private let slideColours: [Colour] = [.red, .green, .blue, .white]
 
 /// A folder for one test with `source/` and `work/`, removed after it.
-private struct Bench {
+struct Bench {
     let root: URL
     var source: URL { root.appendingPathComponent("source", isDirectory: true) }
     var work: URL { root.appendingPathComponent("work", isDirectory: true) }
@@ -179,7 +179,7 @@ private struct Bench {
         return folder
     }
 
-    func png(_ colour: Colour) throws -> (Data, String) { (try TestPictures.file(.png, pictures: [solid(colour)]), "png") }
+    fileprivate func png(_ colour: Colour) throws -> (Data, String) { (try TestPictures.file(.png, pictures: [solid(colour)]), "png") }
 }
 
 private let goodPage = "/MediaBox [0 0 320 180]"
