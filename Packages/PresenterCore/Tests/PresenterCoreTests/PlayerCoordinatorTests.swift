@@ -59,15 +59,16 @@ import Testing
 
 @MainActor private final class FakeFactory: PlayerFactory {
     private let journal: Journal
-    var plays = true
+    /// Set: no player is made, for this reason.
+    var refusal: PlayerError?
     private(set) var players: [FakePlayer] = []
     private var made: [String: Int] = [:]
 
     init(journal: Journal) { self.journal = journal }
 
-    func makePlayer(for item: Item, mode: PlaybackMode) -> (any Player)? {
+    func makePlayer(for item: Item, mode: PlaybackMode) throws(PlayerError) -> any Player {
         journal.calls.append("make \(item.title) \(mode.rawValue)")
-        guard plays else { return nil }
+        if let refusal { throw refusal }
         made[item.title, default: 0] += 1
         let player = FakePlayer(name: "\(item.title)\(made[item.title]!)", journal: journal)
         players.append(player)
@@ -402,22 +403,24 @@ func startDuringARunningPreload(error: PlayerError?, wasRunning: Bool) async {
 
 // MARK: No player for the item
 
-@MainActor @Test func noPlayerForAStartOrAPreload() async {
+/// The factory's own reason reaches the core.
+@MainActor @Test(arguments: [PlayerError.unsupported, .fileMissing])
+func noPlayerForAStartOrAPreload(refusal: PlayerError) async {
     let rig = Rig()
     _ = await rig.preload(.B)
-    rig.factory.plays = false
+    rig.factory.refusal = refusal
     rig.start(.A, id: 3)
-    #expect(rig.probe.sent == [.player(PlaybackID(3), .failed(reason: "format not supported"))])
+    #expect(rig.probe.sent == [.player(PlaybackID(3), .failed(reason: refusal.reason))])
     rig.probe.sent = []
     rig.handle(.preload(.C))
-    #expect(rig.probe.sent == [.preloadFailed(Item.C.id, reason: "format not supported")])
+    #expect(rig.probe.sent == [.preloadFailed(Item.C.id, reason: refusal.reason)])
     #expect(rig.journal.calls == ["make B primary", "preload B1", "make A primary", "stop B1", "make C primary"])
 }
 
 /// Every failure is sent from inside the effect that caused it.
 @MainActor @Test func noPlayerGoesDownTheFailureLadder() async {
     let rig = Rig(show: .fixture)
-    rig.factory.plays = false
+    rig.factory.refusal = .unsupported
     rig.controller.send(.command(.goItem(Item.A.id)))
 
     #expect(rig.journal.calls.filter { $0.hasPrefix("make") } == [
