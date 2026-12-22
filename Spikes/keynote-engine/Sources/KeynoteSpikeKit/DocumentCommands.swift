@@ -29,7 +29,7 @@ extension Session {
             say("Consent: \(failure.message) (\(failure.code)).")
             record(
                 "probe", row: "0", verdict: failure.kind == .notPermitted ? .no : nil, measured: measured,
-                note: failure.message)
+                note: failure.tableNote)
             if failure.isPermission { throw Halt.permission(failure) }
             return ExitCode.failed
         }
@@ -166,7 +166,7 @@ extension Session {
                 note: "slide \(slide): \(text.count) characters")
             return ExitCode.done
         case .failure(let failure):
-            record("notes", row: "7", verdict: failure.verdict, measured: measured, note: failure.message)
+            record("notes", row: "7", verdict: failure.verdict, measured: measured, note: failure.tableNote)
             say("Could not read the notes: \(failure.message) (\(failure.code)).")
             return ExitCode.failed
         }
@@ -176,7 +176,7 @@ extension Session {
         try requireRunning()
         let measured = try send(Keynote.setFrozen(on))
         if case .failure(let failure) = measured.result {
-            record("set frozen", row: nil, verdict: failure.verdict, measured: measured, note: failure.message)
+            record("set frozen", row: nil, verdict: failure.verdict, measured: measured, note: failure.tableNote)
             say("Could not set frozen: \(failure.message) (\(failure.code)).")
             return ExitCode.failed
         }
