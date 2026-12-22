@@ -105,13 +105,13 @@ private let powerPointOnly = "  (PowerPoint only: Keynote and Presenter's own pl
 }
 
 @Test(arguments: [
-    [], ["install"], ["check", "--unknown"], ["check", "stray"], ["check", "--font"], ["check", "--font", " "],
+    [], ["uninstall"], ["check", "--unknown"], ["check", "stray"], ["check", "--font"], ["check", "--font", " "],
     ["check", "--list", "--no-list"], ["check", "--deck"],
 ])
 func checkRefusesWrongArguments(_ arguments: [String]) async throws {
     let place = try CheckPlace()
     #expect(await place.run(arguments) == 2)
-    #expect(place.lines.last == CheckOptions.usage)
+    #expect(place.lines.contains(CheckOptions.usage))
 }
 
 /// A path that was typed in the wrong place is told by its last name only.
@@ -211,4 +211,28 @@ private func deck(_ fonts: [String], embedded: [String] = []) -> Data {
         "Aptos", "Aptos Display", "Aptos Narrow", "Calibri", "Calibri Light", "Cambria", "Arial", "Times New Roman",
         "Courier New", "Verdana", "Georgia", "Trebuchet MS", "Tahoma", "Consolas", "Century Gothic", "Wingdings",
     ])
+}
+
+/// Told by the bytes: to `String.contains` a "/" followed by a combining mark is no "/".
+@Test func aReasonThatCouldHoldAPathIsNotRepeated() {
+    for reason in ["a/b", "a/\u{301}b", "a\u{600}/b", "/\u{301}Users"] {
+        #expect(shownReason(reason) == "unreadable", "\(reason)")
+    }
+    #expect(shownReason("damaged") == "damaged")
+}
+
+@Test func checkDoesNotPrintTheFolderOfAStrayArgumentWithAMark() async throws {
+    let place = try CheckPlace()
+    #expect(await place.run(["check", "/secret/\u{301}talk.pptx"]) == 2)
+    #expect(!place.lines.joined().contains("secret"), "\(place.lines)")
+}
+
+/// A file named for `--list`, `--deck` or `--archive` is told by its last part, also if that begins with a mark.
+@Test func aFileThatCannotBeReadIsToldWithoutItsFolderAlsoWithAMark() async throws {
+    let place = try CheckPlace()
+    let gone = place.folder.appendingPathComponent("\u{301}gone").path
+    for arguments in [["check", "--list", gone], ["check", "--no-list", "--deck", gone]] {
+        #expect(await place.run(arguments) == 2)
+        #expect(!place.lines.joined().contains(place.folder.lastPathComponent), "\(place.lines)")
+    }
 }
