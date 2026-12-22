@@ -13,7 +13,8 @@ private let palette: [(name: String, pixel: Pixel)] = [
     ("magenta", Pixel(red: 255, green: 0, blue: 255)), ("grey", Pixel(red: 128, green: 128, blue: 128)),
 ]
 
-/// Stands for the output window: mutes what it is given and writes down what the show does.
+/// Stands for the output window: writes down what the show does, and keeps it silent. The coordinator owns
+/// `isMuted`, so the mute is set again each time the coordinator has just written it.
 @MainActor final class RecordingOutput: StageOutput {
     weak var controller: ShowController?
     /// "title mode type" for every player put on stage.
@@ -24,6 +25,8 @@ private let palette: [(name: String, pixel: Pixel)] = [
     private(set) var notices: [OperatorNotice] = []
     private(set) var players: [any Player] = []
     private var titles: [PlaybackID: String] = [:]
+    /// Of every player put on stage, in order.
+    var muted: [Bool] { players.map(\.isMuted) }
 
     func attach(_ player: any Player, as id: PlaybackID) {
         player.isMuted = true
@@ -37,6 +40,7 @@ private let palette: [(name: String, pixel: Pixel)] = [
 
     func handle(_ effect: ShowEffect, state: ShowState) {
         switch effect {
+        case .setCover: players.last?.isMuted = true // uncovering has just unmuted the player on stage
         case .notify(let notice): notices.append(notice)
         case .log(let entry):
             guard case .player(let id, let event) = entry.event else { return }
@@ -151,6 +155,8 @@ private struct TimedOut: Error { let what: String; let reported: [String]; let n
 
         // The clicker does nothing in the loop: the operator starts the queue.
         try await show.command(.goLoop, expecting: "loop: started 1/1")
+        // Uncovering the empty stage unmutes in the coordinator; the output must have the last word.
+        #expect(show.output.muted == [true])
         try await show.command(.goNextInQueue, expecting: "A: started 1/3 red")
         try await show.next(expecting: "A: at 2/3 green")
         try await show.next(expecting: "A: at 3/3 end blue")
@@ -175,6 +181,7 @@ private struct TimedOut: Error { let what: String; let reported: [String]; let n
         #expect(show.output.detached == ["loop", "A", "B", "C"])
         #expect(show.output.notices == [])
         #expect(show.controller.state.phase == .loop)
+        #expect(show.output.muted == Array(repeating: true, count: show.output.attached.count))
     }
 
     /// A damaged PDF, a PowerPoint deck and a Keynote deck without a safe-mode copy: there is no engine yet.
@@ -226,5 +233,6 @@ private struct TimedOut: Error { let what: String; let reported: [String]; let n
             .playbackFailed(keynote.id, .primary, reason: "format not supported"),
         ])
         #expect(show.controller.state.phase == .loop)
+        #expect(show.output.muted == Array(repeating: true, count: show.output.attached.count))
     }
 }

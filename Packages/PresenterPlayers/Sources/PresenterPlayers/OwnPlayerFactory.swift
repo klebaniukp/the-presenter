@@ -13,31 +13,31 @@ import PresenterCore
         self.outputPixelSize = outputPixelSize
     }
 
-    /// Opens no file; it only follows links, to see that the path stays in the library.
-    public func makePlayer(for item: Item, mode: PlaybackMode) -> (any Player)? {
+    /// No file is opened or read. The links on the path are followed, to see that it stays in the library.
+    public func makePlayer(for item: Item, mode: PlaybackMode) throws(PlayerError) -> any Player {
         switch mode {
         case .safeMode:
-            guard let folder = item.safeMode.flatMap({ inLibrary($0.directory) }) else { return nil }
-            return PagedPlayer.safeMode(url: folder, outputSize: outputPixelSize)
+            guard let safeMode = item.safeMode else { throw .fileMissing }
+            return PagedPlayer.safeMode(url: try inLibrary(safeMode.directory), outputSize: outputPixelSize)
         case .primary:
             switch item.kind {
             case .pdf:
-                return inLibrary(item.libraryPath).map { PagedPlayer.pdf(url: $0, outputSize: outputPixelSize, notes: item.pdfNotes) }
+                return PagedPlayer.pdf(url: try inLibrary(item.libraryPath), outputSize: outputPixelSize, notes: item.pdfNotes)
             case .images:
-                return inLibrary(item.libraryPath).map { PagedPlayer.images(url: $0, outputSize: outputPixelSize) }
+                return PagedPlayer.images(url: try inLibrary(item.libraryPath), outputSize: outputPixelSize)
             case .video:
-                return inLibrary(item.libraryPath).map { VideoPlayer(url: $0) }
+                return VideoPlayer(url: try inLibrary(item.libraryPath))
             case .powerpoint, .keynote, .html:
-                return nil // the engines come with M5 and M6, the web player in Phase 2
+                throw .unsupported // the engines come with M5 and M6, the web player in Phase 2
             }
         }
     }
 
-    /// The file or folder at `path`, links followed. Nil if the path is absolute, has "..", or leads out of the
-    /// library through a link. A file that is not there is let through: its player reports it.
-    private func inLibrary(_ path: String) -> URL? {
+    /// The file or folder at `path`, links followed. Refused, as a missing file, if the path is absolute, has "..",
+    /// or leads out of the library through a link. A file that is not there is let through: its player reports it.
+    private func inLibrary(_ path: String) throws(PlayerError) -> URL {
         let components = path.split(separator: "/").map(String.init)
-        guard !path.hasPrefix("/"), !components.contains("..") else { return refuse() }
+        guard !path.hasPrefix("/"), !components.contains("..") else { throw refusal() }
         let root = libraryRoot.resolvingSymlinksInPath()
         var file = root
         // One step at a time: resolving the whole path leaves a link alone when what comes after it is missing.
@@ -45,13 +45,14 @@ import PresenterCore
             file = file.appendingPathComponent(component).resolvingSymlinksInPath()
             // A link that is still there leads nowhere yet, and could lead anywhere later.
             guard file.path == root.path || file.path.hasPrefix(root.path + "/"),
-                  (try? FileManager.default.destinationOfSymbolicLink(atPath: file.path)) == nil else { return refuse() }
+                  (try? FileManager.default.destinationOfSymbolicLink(atPath: file.path)) == nil else { throw refusal() }
         }
-        return file.path == root.path ? refuse() : file
+        guard file.path != root.path else { throw refusal() }
+        return file
     }
 
-    private func refuse() -> URL? {
+    private func refusal() -> PlayerError {
         PlayerLog.logger.error("item refused: its path is not inside the library")
-        return nil
+        return .fileMissing
     }
 }
