@@ -153,6 +153,22 @@ func queueAfterACrashDuringAStart(name: String, saved: ShowState, anchor: ItemID
     #expect(restored.interrupted == ResumePoint(item: .A, slide: 7))
 }
 
+/// The inputs are saved under a key of their own, version 1 still; restoring gives the edited item and no mark.
+@Test func outdatedDeckIsSavedAndRestored() throws {
+    let saved = Column.P.state.after(.showEdited(Show.fixture.replacing(.A.moved)))
+    let data = try ShowSnapshot.encode(saved, savedAt: savedAt)
+    let text = String(decoding: data, as: UTF8.self)
+    #expect(text.contains(#""loaded":{"kind":"powerpoint","path":"items\/A"}"#))
+    #expect(text.hasSuffix(#""version":1}"#))
+    #expect(try JSONDecoder().decode(ShowState.self, from: JSONEncoder().encode(saved)) == saved)
+
+    let restored = try ShowSnapshot.decode(data)
+    #expect(restored.interrupted == ResumePoint(item: .A.moved, slide: 4))
+    let resumed = restored.state.after(.command(.returnTo(Item.A.id, slide: 4)))
+    #expect(resumed.playback?.item == .A.moved)
+    #expect(resumed.playback?.isOutdated == false)
+}
+
 @Test func restoredShowIsNormalised() throws {
     var saved = ShowState(show: .fixture)
     saved.show.queue = [.A, .B, .A]

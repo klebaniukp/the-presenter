@@ -22,6 +22,10 @@ public struct Playback: Codable, Equatable, Sendable {
     public var position: Position
     public var hasEnded = false
     public var endGuard: UInt64? // token of the open end-guard window
+    var loaded: PlayerInputs? // what the player was made from; edits change `item`, never this
+
+    /// The item has been edited since, so the player does not show what it now says.
+    public var isOutdated: Bool { loaded.map { $0 != item.playerInputs(for: mode) } ?? false }
 }
 
 public struct Transition: Codable, Equatable, Sendable {

@@ -120,6 +120,7 @@ private func require(_ condition: Bool, _ message: @autoclosure () -> String) th
 
 private struct Stage {
     var players: [PlaybackID] = [] // started and not stopped
+    var loaded: PlayerInputs? // what the player started last was made from
     var timers: [TimerID] = [] // running
     var timerHistory: [TimerID] = []
     var preload: PreloadSlot?
@@ -149,6 +150,7 @@ private struct Stage {
                 }
             }
             try require(wasStarting || quiet, "an edit reached the stage: \(step.effects)")
+            if !quiet { try requireRestart(from: old, step) }
         }
 
         try require(startsInARow <= 6, "\(startsInARow) starts without an outside event")
@@ -159,6 +161,7 @@ private struct Stage {
         case .transitioning(let transition):
             needed = [.transition(transition.to.id)]
             try require(curtain, "starting without the curtain")
+            try require(transition.to.mode == .safeMode || !transition.to.isOutdated, "starting from an old version")
         case .showing(let playback):
             if let token = playback.endGuard {
                 needed = [.endGuard(token)]
@@ -168,6 +171,11 @@ private struct Stage {
             try require(curtain == playback.hasEnded, "curtain \(curtain), ended \(playback.hasEnded)")
             let wanted = new.preloadCandidate.map(slot)
             try require(new.preload == wanted, "the slot is not the candidate")
+        }
+        if let playback = new.playback {
+            // Without assets there is nothing to compare: that start is about to fail.
+            let differs = loaded != nil && loaded != playback.item.playerInputs(for: playback.mode)
+            try require(playback.isOutdated == differs, "outdated \(playback.isOutdated), the player differs \(differs)")
         }
         let queued = new.show.queue.map(\.id)
         if let anchor = new.queueAnchor { try require(queued.contains(anchor), "the anchor is not queued") }
@@ -199,6 +207,23 @@ private struct Stage {
         return step
     }
 
+    /// An edit during a start does nothing, or starts the same item again at the same slide and nothing else.
+    private func requireRestart(from old: ShowState, _ step: ShowStep) throws {
+        guard case .transitioning(let was) = old.content, case .transitioning(let now) = step.state.content else {
+            throw Violation(message: "an edit ended a start: \(step.effects)")
+        }
+        try require(was.to.mode == .primary && now.to.mode == .primary, "an edit restarted a safe-mode start")
+        try require(was.to.item.playerInputs(for: .primary) != now.to.item.playerInputs(for: .primary),
+                    "restarted without a change")
+        let request = PlaybackRequest(id: now.to.id, item: now.to.item, mode: .primary, slide: was.to.position.slide,
+                                      loops: was.to.source != .item)
+        let seconds = step.state.show.settings.transitionTimeoutSeconds
+        try require(now.to.item.id == was.to.item.id && Array(step.effects.dropLast()) == [
+            .showCurtain(.asSeen), .cancelTimer(.transition(was.to.id)), .stop(was.to.id), .start(request),
+            .startTimer(.transition(now.to.id), seconds: seconds), .persist,
+        ], "not a plain restart: \(step.effects)")
+    }
+
     private mutating func perform(_ effect: ShowEffect, _ new: ShowState) throws {
         switch effect {
         case .setCover(let above): cover = above
@@ -214,6 +239,7 @@ private struct Stage {
             try require(request.slide >= 1, "start at slide \(request.slide)")
             lastStarted = request.id.rawValue
             players.append(request.id)
+            loaded = request.item.playerInputs(for: request.mode)
             if let held = preload, held.itemID == request.item.id {
                 try require(held == slot(request.item), "start would use an outdated preload")
                 preload = nil
@@ -270,6 +296,10 @@ private func reached(_ event: ShowEvent, _ step: ShowStep) -> [String] {
     if step.state.playback?.mode == .safeMode { tags.append("safe mode") }
     if step.state.playback?.endGuard != nil { tags.append("guard open") }
     if step.state.content == .empty, step.state.lastToken > 0 { tags.append("emptied") }
+    if case .showing(let playback) = step.state.content, playback.isOutdated { tags.append("outdated on stage") }
+    if case .showEdited = event, step.effects.contains(where: { if case .start = $0 { true } else { false } }) {
+        tags.append("restart by edit")
+    }
     for effect in step.effects {
         switch effect {
         case .preload: tags.append("preload")
@@ -296,6 +326,7 @@ private let alwaysReached: Set<String> = [
     "phase loop", "phase situational", "phase presenting", "phase transitioning", "phase black", "phase frozen",
     "safe mode", "emptied", "preload", "cancelPreload", "preload failed", "input next", "input previous",
     "input black", "player event", "stale or early player event", "start timeout", "stale start timer", "edit",
+    "outdated on stage", "restart by edit",
 ]
 
 @Test(arguments: configs)

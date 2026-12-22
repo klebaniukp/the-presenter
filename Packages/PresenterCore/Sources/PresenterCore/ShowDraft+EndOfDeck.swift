@@ -18,7 +18,8 @@ extension ShowDraft {
     mutating func playerEnded(_ playback: Playback) {
         guard playback.source == .item, state.cover == .none,
               state.show.endPolicy(for: playback.item) != .hold else { return }
-        let isVideo = playback.item.kind == .video
+        // What is running, not what the item was edited into since. A safe-mode player has no kind of its own.
+        let isVideo = (playback.loaded?.kind ?? playback.item.kind) == .video
         if playback.endGuard != nil, !isVideo { return } // only a press or the operator confirms the guard
         reachEnd(playback, byPress: !isVideo)
     }
