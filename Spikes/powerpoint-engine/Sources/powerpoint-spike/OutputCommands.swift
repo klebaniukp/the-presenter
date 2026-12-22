@@ -9,6 +9,7 @@ import ImageIO
 extension Session {
     func export(_ format: ExportFormat, to directory: URL) throws(CommandError) {
         try requirePresentation()
+        let slides = try requiredInt(PPT.countSlides)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         } catch {
@@ -18,48 +19,65 @@ extension Session {
         let stamp = "export-\(Int(Date().timeIntervalSince1970 * 1000))"
         let target = directory.appending(path: format == .pdf ? stamp + ".pdf" : stamp)
         let before = files(in: directory)
+        /// What the export itself should produce: files of its type under its own new name.
+        func produced(_ all: [URL: Int]) -> [URL: Int] {
+            all.filter { file, _ in
+                file.pathExtension.lowercased() == format.rawValue
+                    && file.pathComponents.contains { $0.hasPrefix(stamp) }
+            }
+        }
 
         var new: [URL: Int] = [:]
         let done = try focused { () throws(CommandError) -> (measured: Measured, lag: Duration?) in
             let measured = try measure(
                 PPT.save(to: target, as: format), timeout: DefaultTimeout.export, row: RowID.export, file: target)
-            // Files may still be written after the reply: wait until two looks agree.
+            // Files may still be written after the reply: wait until two looks agree, and for a picture
+            // of every slide as long as the timeout allows.
             var appeared: Duration?
             _ = waitUntil(since: measured.sentAt, poll: environment.watchInterval, timeout: environment.effectTimeout) {
-                let now = files(in: directory).filter { before[$0.key] != $0.value }
+                let now = produced(files(in: directory))
                 defer { new = now }
                 if now.isEmpty { return false }
                 if appeared == nil { appeared = ContinuousClock.now - measured.sentAt }
-                return now == new
+                return now == new && (format == .pdf || now.count >= slides)
             }
             return (measured, appeared)
         }
-        recordFocus("export", [done.focus])
+
+        let written = new.keys.sorted {
+            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+        }
+        let readable = written.compactMap { contents(of: $0, format) }
+        let found = readable.reduce(0) { $0 + $1.count }
+        recordFocus("export", [(done.focus, found > 0)])
 
         let name = "export \(format.rawValue)"
         let failure = done.value.measured.sample.failure
         print("reply: \(failure.map(describe) ?? milliseconds(done.value.measured.sample.reply))")
-        guard let appeared = done.value.lag, !new.isEmpty else {
-            let note = "no file written\(failure.map { ": \(describe($0))" } ?? "")"
+        guard found > 0, let appeared = done.value.lag, let size = readable.first?.size else {
+            var note = "no readable \(format == .png ? "image" : "PDF page") of its own written"
+            let others = files(in: directory).filter { before[$0.key] != $0.value && new[$0.key] == nil }.count
+            if others > 0 { note += " (\(others) other new or changed file(s) in the folder)" }
+            if let failure { note += ": \(brief(failure))" }
             print(note)
             verdict(RowID.export, name, .no, note)
             throw .failed("\(name): \(note)")
         }
-        let written = new.keys.sorted {
-            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
-        }
-        let size = written.first.flatMap(dimensions) ?? "size unknown"
-        print("files appeared after \(milliseconds(appeared))")
-        print("files: \(written.count), \(size)")
-        var note = "\(written.count) file(s), \(size), after \(milliseconds(appeared))"
-        if let failure { note += "; but \(describe(failure))" }
-        verdict(RowID.export, name, failure == nil ? .works : .caveat, note, effectLag: appeared, file: target)
+        var note = "\(found) \(format == .png ? "image(s)" : "page(s)") for \(slides) slide(s), \(size), "
+            + "after \(milliseconds(appeared))"
+        if readable.count < written.count { note += "; \(written.count - readable.count) unreadable file(s)" }
+        print(note)
+        if let failure { note += "; but \(brief(failure))" }
+        verdict(
+            RowID.export, name, found == slides && failure == nil ? .works : .caveat, note, effectLag: appeared,
+            file: target)
     }
 
-    /// Every file under the folder with its size.
+    /// Every file under the folder with its size, without hidden ones such as `.DS_Store`.
     private func files(in directory: URL) -> [URL: Int] {
         let keys: [URLResourceKey] = [.fileSizeKey, .isRegularFileKey]
-        guard let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: keys)
+        guard let enumerator = FileManager.default.enumerator(
+            at: directory, includingPropertiesForKeys: keys, options: .skipsHiddenFiles)
         else { return [:] }
         var found: [URL: Int] = [:]
         for case let file as URL in enumerator {
@@ -71,19 +89,19 @@ extension Session {
         return found
     }
 
-    /// Pixels of an image, or pages and page size of a PDF.
-    private func dimensions(of file: URL) -> String? {
-        if file.pathExtension.lowercased() == "pdf" {
+    /// One image with its pixels, or the pages of a PDF with their size; nil if the file cannot be read.
+    private func contents(of file: URL, _ format: ExportFormat) -> (count: Int, size: String)? {
+        if format == .pdf {
             guard let document = CGPDFDocument(file as CFURL), let page = document.page(at: 1) else { return nil }
             let box = page.getBoxRect(.mediaBox)
-            return "\(document.numberOfPages) page(s) of \(Int(box.width)) x \(Int(box.height)) pt"
+            return (document.numberOfPages, "\(Int(box.width)) x \(Int(box.height)) pt")
         }
         guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int
         else { return nil }
-        return "\(width) x \(height) px"
+        return (1, "\(width) x \(height) px")
     }
 
     /// Prints what changes in PowerPoint's windows and show, for dialogs and crashes.

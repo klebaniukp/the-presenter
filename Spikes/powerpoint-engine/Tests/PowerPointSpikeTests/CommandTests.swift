@@ -109,6 +109,13 @@ private let next = "go to next slide"
     #expect(app.verdict("3", "start") == .caveat)
 }
 
+@Test func startWaitsForAShowThatIsSlowToAppear() {
+    let app = FakePowerPoint()
+    app.startDelay = .milliseconds(80)
+    #expect(app.run(.start(from: 1, type: .speaker, moveTo: nil)) == 0)
+    #expect(app.verdict("2", "start") == .works)
+}
+
 @Test func startOnTheWrongSlideIsAFailure() {
     let app = FakePowerPoint()
     app.startsOn = 4
@@ -197,8 +204,32 @@ func startRefusesASlideOrDisplayThatDoesNotExist(_ from: Int, _ moveTo: Int?) {
     app.responses[next] = .timeOut
     #expect(app.run(.next(count: 5, every: .zero)) == 1)
     #expect(app.count(next) == 1)
-    #expect(app.verdict("4", "next") == .caveat)
+    #expect(app.verdict("4", "next") == .ask)
+    #expect(app.verdict("11", "next") == .ask)
     #expect(app.printed.contains("not repeated"))
+}
+
+@Test func aNextThatMovedButNeverRepliedIsACaveat() {
+    let app = FakePowerPoint()
+    app.startShow()
+    app.actsWithoutReplying = [next]
+    #expect(app.run(.next(count: 5, every: .zero)) == 1)
+    #expect(app.count(next) == 1)
+    #expect(app.verdict("4", "next") == .caveat)
+}
+
+@Test func aPressIsTimedAgainstAStateReadJustBeforeIt() {
+    let app = FakePowerPoint()
+    app.startShow()
+    app.effectTimeout = .milliseconds(500)
+    app.effectDelay = .milliseconds(10)
+    app.positionDelay = .milliseconds(5)
+    #expect(app.run(.next(count: 5, every: .milliseconds(100))) == 0)
+    let lags = app.records.filter { $0.row == "5" }.compactMap(\.effectLagMilliseconds)
+    #expect(lags.count == 5)
+    #expect(lags.allSatisfy { $0 >= 9 }, "a press was credited with a change it did not make: \(lags)")
+    #expect(!app.printed.contains("same slide"))
+    #expect(app.printed.contains("5 of 5 presses, slide 1 -> 6"))
 }
 
 @Test func nextStopsWhenTheShowEnds() {
@@ -258,6 +289,8 @@ func startRefusesASlideOrDisplayThatDoesNotExist(_ from: Int, _ moveTo: Int?) {
     app.responses[next] = .timeOut
     #expect(app.run(.burst(count: 5)) == 1)
     #expect(app.count(next) == 1)
+    #expect(app.verdict("4", "burst") == .ask)
+    #expect(app.verdict("11", "burst") == .ask)
 }
 
 // MARK: - goto, stop, notes
@@ -274,6 +307,34 @@ func gotoTriesEachWayUntilOneWorks(_ views: [ObjectSpecifier], _ verdict: Verdic
     #expect(app.run(.goto(4)) == exit)
     #expect(app.count("go to slide") == tries)
     #expect(app.verdict("6", "goto") == verdict)
+    #expect(app.verdict("11", "goto") == (verdict == .no ? .ask : .works))
+}
+
+@Test(arguments: [true, false]) func gotoStopsAfterATimeoutAndCreditsNothing(_ runsLate: Bool) {
+    let app = FakePowerPoint()
+    app.startShow()
+    app.intercept = { event in
+        guard event.name == "go to slide" else { return nil }
+        guard event.direct == .object(Sdef.showView) else { return .fail(AEFailure(code: -1708)) }
+        if runsLate { _ = app.carryOut(event) }
+        return .timeOut
+    }
+    #expect(app.run(.goto(4)) == 1)
+    #expect(app.count("go to slide") == 1)
+    #expect(app.verdict("6", "goto") == .ask)
+}
+
+@Test func gotoDoesNotCreditAnEventThatFailed() {
+    let app = FakePowerPoint()
+    app.startShow()
+    app.intercept = { event in
+        guard event.name == "go to slide" else { return nil }
+        _ = app.carryOut(event)
+        return .fail(AEFailure(code: -1708))
+    }
+    #expect(app.run(.goto(4)) == 1)
+    #expect(app.count("go to slide") == 1)
+    #expect(app.verdict("6", "goto") == .ask)
 }
 
 @Test func gotoTheSlideOnScreenProvesNothing() {
@@ -298,6 +359,7 @@ func gotoTriesEachWayUntilOneWorks(_ views: [ObjectSpecifier], _ verdict: Verdic
     app.responses["exit slide show"] = .reply(.none)
     #expect(app.run(.stop) == 1)
     #expect(app.verdict("8", "stop") == .no)
+    #expect(app.verdict("11", "stop") == .ask)
 }
 
 @Test func notesPrintsTheStartOfTheTextAndLogsOnlyItsLength() {
@@ -368,7 +430,27 @@ func gotoTriesEachWayUntilOneWorks(_ views: [ObjectSpecifier], _ verdict: Verdic
     app.responses[next] = .timeOut
     #expect(app.run(.endTest) == 1)
     #expect(app.count(next) == 1)
-    #expect(app.verdict("9", "end-test") == .caveat)
+    #expect(app.verdict("9", "end-test") == .ask)
+}
+
+@Test func endTestThatCannotReachTheLastSlideSaysToLook() {
+    let app = FakePowerPoint()
+    app.startShow()
+    app.responses["go to last slide"] = .timeOut
+    #expect(app.run(.endTest) == 1)
+    #expect(app.count(next) == 0)
+    #expect(app.verdict("9", "end-test") == .ask)
+}
+
+@Test func endTestRefusesAShowThatIsAlreadyDone() {
+    let app = FakePowerPoint()
+    app.startShow()
+    app.ending = .never
+    app.state = Sdef.values["slide show state done"]!
+    #expect(app.run(.endTest) == 1)
+    #expect(app.count(next) == 0)
+    #expect(app.verdict("9", "end-test") != .works)
+    #expect(app.printed.contains("already reads done"))
 }
 
 @Test func endTestDoesNotTakeAQuitForAnEndOfShow() {
@@ -388,7 +470,9 @@ func gotoTriesEachWayUntilOneWorks(_ views: [ObjectSpecifier], _ verdict: Verdic
 
 // MARK: - export
 
-@Test(arguments: [(ExportFormat.png, "2 file(s), 1 x 1 px"), (.pdf, "1 file(s), 1 page(s) of 720 x 405 pt")])
+@Test(arguments: [
+    (ExportFormat.png, "6 image(s) for 6 slide(s), 1 x 1 px"), (.pdf, "6 page(s) for 6 slide(s), 720 x 405 pt"),
+])
 func exportCountsTheNewFilesAndReadsTheirSize(_ format: ExportFormat, _ expected: String) throws {
     let folder = try temporaryFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -408,6 +492,115 @@ func exportCountsTheNewFilesAndReadsTheirSize(_ format: ExportFormat, _ expected
     #expect(app.run(.export(format: .png, out: folder)) == 1)
     #expect(app.verdict("10", "export png") == .no)
     #expect(app.count("save") == 1)
+}
+
+@Test(arguments: [ExportFormat.png, .pdf], [2, 7])
+func exportIsNotWorksWithoutOnePictureForEverySlide(_ format: ExportFormat, _ written: Int) throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let app = FakePowerPoint()
+    app.exportCount = written
+    #expect(app.run(.export(format: format, out: folder)) == 0)
+    #expect(app.verdict("10", "export \(format.rawValue)") == .caveat)
+    let unit = format == .png ? "image(s)" : "page(s)"
+    #expect(app.note("10", "export \(format.rawValue)").hasPrefix("\(written) \(unit) for 6 slide(s)"))
+}
+
+/// What can turn up in the folder without being the export: a hidden file, another file, a file of
+/// another type, and a file that only has the name of a picture.
+@Test(arguments: ["hidden", "elsewhere", "another type", "unreadable"])
+func exportCountsOnlyReadablePicturesOfItsOwn(_ what: String) throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let app = FakePowerPoint()
+    app.onExport = { target in
+        let out = target.deletingLastPathComponent()
+        switch what {
+        case "hidden": try! Data("x".utf8).write(to: out.appending(path: ".DS_Store"))
+        case "elsewhere": try! FakePowerPoint.onePixelPNG.write(to: out.appending(path: "other.png"))
+        case "another type": try! Data("x".utf8).write(to: target)
+        default:
+            try! FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+            try! Data("not a picture".utf8).write(to: target.appending(path: "Slide1.png"))
+        }
+    }
+    #expect(app.run(.export(format: .png, out: folder)) == 1)
+    #expect(app.verdict("10", "export png") == .no)
+    #expect(app.verdict("11", "export") == .ask)
+}
+
+// MARK: - failures in the table
+
+@Test(arguments: ["set range type", "count slides"])
+func aStartThatFailsEarlyReplacesTheEarlierSuccess(_ failing: String) {
+    let app = FakePowerPoint()
+    #expect(app.run(.start(from: 1, type: .speaker, moveTo: nil)) == 0)
+    #expect(app.run(.stop) == 0)
+    #expect(resultRows(from: app.records)[2].verdict == .works)
+
+    app.responses[failing] = .timeOut
+    #expect(app.run(.start(from: 1, type: .speaker, moveTo: nil)) == 1)
+    let row = resultRows(from: app.records)[2]
+    #expect(row.verdict == .ask)
+    #expect(row.note.contains("\(failing): timeout (-1712)"))
+    if failing == "set range type" { #expect(row.numbers.contains("1 failed")) }
+}
+
+@Test func aStartWithoutPermissionReplacesTheEarlierSuccess() {
+    let app = FakePowerPoint()
+    app.responses["count presentations"] = .fail(AEFailure(code: -1743))
+    #expect(app.run(.start(from: 1, type: .speaker, moveTo: nil)) == 3)
+    #expect(app.verdict("2", "start") == .ask)
+}
+
+@Test func anOpenThatFailsReplacesTheEarlierSuccess() {
+    let app = FakePowerPoint()
+    app.presentations = 0
+    let deck = URL(filePath: "/tmp/Client Deck.pptx")
+    #expect(app.run(.open(deck: deck)) == 0)
+    #expect(resultRows(from: app.records)[1].verdict == .works)
+
+    // Refused: the document is still open.
+    #expect(app.run(.open(deck: deck)) == 1)
+    #expect(resultRows(from: app.records)[1].verdict == .ask)
+
+    app.presentations = 0
+    app.openError = NSError(
+        domain: NSCocoaErrorDomain, code: 256,
+        userInfo: [NSLocalizedDescriptionKey: "The file Client Deck.pptx could not be opened."])
+    #expect(app.run(.open(deck: deck)) == 1)
+    let row = resultRows(from: app.records)[1]
+    #expect(row.verdict == .no)
+    #expect(row.note.contains("256"))
+    #expect(row.numbers.contains("1 failed"))
+    #expect(!row.note.contains("Client"))
+}
+
+private let textCases: [(command: Command, event: String)] = [
+    (.next(count: 1, every: .zero), "go to next slide"),
+    (.previous(count: 1, every: .zero), "go to previous slide"),
+    (.burst(count: 2), "go to next slide"),
+    (.stop, "exit slide show"),
+    (.notes(1), "count place holders"),
+    (.goto(4), "go to slide"),
+    (.endTest, "go to next slide"),
+    (.export(format: .png, out: URL(filePath: "replaced by a temporary folder")), "save as PNG"),
+    (.start(from: 1, type: .speaker, moveTo: nil), "run slide show"),
+    (.start(from: 1, type: .speaker, moveTo: 2), "set bounds"),
+]
+
+@Test(arguments: textCases.indices) func theAppsErrorTextNeverReachesTheTable(_ index: Int) throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    var (command, event) = textCases[index]
+    if case .export(let format, _) = command { command = .export(format: format, out: folder) }
+    let app = FakePowerPoint()
+    if case .start = command {} else { app.startShow() }
+    app.responses[event] = .fail(AEFailure(code: -1708, message: "Can't get document \"Client Deck.pptx\"."))
+    app.run(command)
+    let table = markdownTable(resultRows(from: app.records))
+    #expect(!table.contains("Client"), "\(table)")
+    #expect(app.records.contains { $0.failure != nil })
 }
 
 // MARK: - watch
@@ -438,8 +631,13 @@ func exportCountsTheNewFilesAndReadsTheirSize(_ format: ExportFormat, _ expected
     let timeout = AEFailure(code: -1712)
     let rows = resultRows(from: [
         LogRecord(command: "next", row: "4", verdict: .no, details: ["note": "first try"]),
-        LogRecord(command: "go to next slide", row: "4", reply: .milliseconds(10)),
-        LogRecord(command: "go to next slide", row: "4", reply: .seconds(2), failure: timeout),
+        LogRecord(command: "go to next slide", row: "4", reply: .milliseconds(10), details: ["subcommand": "next"]),
+        LogRecord(command: "go to next slide", row: "4", reply: .milliseconds(70), details: ["subcommand": "burst"]),
+        LogRecord(command: "start", row: "5", effectLag: .milliseconds(1800)),
+        LogRecord(command: "next", row: "5", effectLag: .milliseconds(40)),
+        LogRecord(
+            command: "go to next slide", row: "4", reply: .seconds(2), failure: timeout,
+            details: ["subcommand": "next"]),
         LogRecord(command: "next", row: "4", verdict: .ask, effectLag: .milliseconds(40), details: ["note": "again"]),
         LogRecord(command: "burst", row: "4", verdict: .caveat, details: ["note": "burst"]),
         LogRecord(command: "export png", row: "10", verdict: .works),
@@ -448,9 +646,13 @@ func exportCountsTheNewFilesAndReadsTheirSize(_ format: ExportFormat, _ expected
     #expect(rows.map(\.id) == (0...14).map(String.init))
     #expect(rows[4].verdict == .caveat)
     #expect(rows[4].note == "next: again; burst: burst")
-    #expect(rows[4].numbers.contains("reply: n=1, min 10.0"))
+    #expect(rows[4].numbers.contains("next reply: n=1, min 10.0"))
     #expect(rows[4].numbers.contains("1 failed"))
-    #expect(rows[4].numbers.contains("effect lag: n=1, min 40.0"))
+    #expect(rows[4].numbers.contains("burst reply: n=1, min 70.0"))
+    #expect(rows[4].numbers.contains("next effect lag: n=1, min 40.0"))
+    #expect(rows[5].numbers.contains("start effect lag: n=1, min 1800.0"))
+    #expect(rows[5].numbers.contains("next effect lag: n=1, min 40.0"))
+    #expect(!rows[5].numbers.contains("920"))
     #expect(rows[10].verdict == .works)
     #expect(rows[9] == ResultRow(id: "9", capability: capabilities[9].capability))
 }
