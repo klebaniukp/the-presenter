@@ -57,8 +57,9 @@ final class AbandonedWork: Sendable {
 
 /// What blocking work is given, to be asked between pieces.
 struct BlockingProbe: Sendable {
-    fileprivate let isSettled: @Sendable () -> Bool
-    fileprivate let noteProgress: @Sendable () -> Void
+    // Only `runBlocking` makes one; tests make their own, to see the calls and to cancel between two of them.
+    let isSettled: @Sendable () -> Bool
+    let noteProgress: @Sendable () -> Void
 
     /// Nobody waits for the result any more: close the files and return.
     var isCancelled: Bool { isSettled() }
