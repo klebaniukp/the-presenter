@@ -5,6 +5,7 @@ public enum OperatorCommand: Equatable, Sendable {
     case goItem(ItemID)
     case returnTo(ItemID, slide: Int)
     case freeze
+    case confirmEnd
 }
 
 public enum PlayerEvent: Equatable, Sendable {
@@ -24,4 +25,6 @@ public enum ShowEvent: Equatable, Sendable {
     case command(OperatorCommand)
     case player(PlaybackID, PlayerEvent)
     case timerFired(TimerID)
+    case showEdited(Show)
+    case preloadFailed(ItemID, reason: String)
 }

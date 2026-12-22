@@ -11,14 +11,13 @@ extension ShowDraft {
         guard case .showing(let playback) = state.content else { return ignore(.transitioning) }
         guard playback.source == .item else { return ignore(.notPresenting) }
         if action == .next {
-            if playback.hasEnded || playback.position.isAtEnd { ignore(.heldAtEnd) } else {
+            if playback.hasEnded || playback.position.isAtEnd { reachEnd(playback, byPress: true) } else {
                 effects.append(.send(playback.id, .next))
             }
         } else if playback.hasEnded {
             begin(.item, playback.item, slide: playback.position.slide, mode: playback.mode)
         } else {
-            disarmEndGuard()
-            effects.append(.send(playback.id, .previous))
+            move(playback.id, .previous)
         }
     }
 

@@ -19,6 +19,7 @@ extension ShowDraft {
             guard let (source, item) = resolve(id) else { return refuse(.unknownItem(id)) }
             go(source, item, slide: max(1, slide))
         case .freeze: toggleFreeze()
+        case .confirmEnd: confirmEnd()
         }
     }
 
@@ -40,20 +41,28 @@ extension ShowDraft {
     private mutating func go(_ source: ContentSource, _ item: Item, slide: Int? = nil) {
         let wasCovered = state.cover != .none
         defer { state.cover = .none }
-        guard let current = state.playback, current.source == source, current.item.id == item.id, !current.hasEnded else {
-            return begin(source, item, slide: slide ?? 1)
+        let same = state.playback.flatMap { $0.source == source && $0.item.id == item.id ? $0 : nil }
+        guard let current = same, !current.hasEnded else {
+            cancelUnseenStart()
+            // Back into a deck that ended in safe mode: like Previous, do not try the failed player again.
+            let mode = slide == nil ? nil : same?.mode
+            return begin(source, item, slide: slide ?? 1, mode: mode ?? .primary)
         }
         if let slide {
             switch state.content {
             case .showing:
-                disarmEndGuard()
-                effects.append(.send(current.id, .goTo(slide: slide)))
-                return
+                return move(current.id, .goTo(slide: slide))
             case .transitioning where current.position.slide != slide:
                 return begin(source, item, slide: slide, mode: current.mode)
             default: break
             }
         }
         if !wasCovered { ignore(.alreadyThere) }
+    }
+
+    /// The operator replaces a queue item nobody has seen: it does not count as presented. A failed start does.
+    private mutating func cancelUnseenStart() {
+        guard case .transitioning(let transition) = state.content, transition.to.source == .item else { return }
+        state.queueAnchor = transition.anchorBefore
     }
 }

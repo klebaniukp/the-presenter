@@ -1,9 +1,9 @@
-Status: in progress (started 2026-12-22)
+Status: implemented and reviewed 2026-12-22; four stacked pull requests open, waiting for the owner to merge
 
 # P0.0 Repo scaffold
 
 Source: `docs/WORK_PLAN.md` → Phase 0 → P0.0.
-Notes folder (this one): /Users/piotrklebaniuk/Development/personal/ventures/the-presenter/work-tracker/P0.0-repo-scaffold
+Notes folder (this one): `work-tracker/P0.0-repo-scaffold`
 Repository: git@github.com:klebaniukp/the-presenter.git (public). Default branch `main`.
 
 ## Acceptance (from the work plan)
