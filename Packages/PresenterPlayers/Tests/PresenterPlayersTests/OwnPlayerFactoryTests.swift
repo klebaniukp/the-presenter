@@ -288,3 +288,17 @@ private func unsafeLibrary() throws -> TestLibrary {
         #expect(show.output.reported == ["loop: started 1/1 red", "deck: started 1/1 end green"])
     }
 }
+
+/// To `String.split` a "prepend" character and the "/" after it are one `Character`: the ".." behind it must be seen.
+@MainActor @Test func aPathWithAParentStepBehindAPrependCharacterGivesNoPlayer() throws {
+    let library = try TestLibrary()
+    defer { library.remove() }
+    try library.pdf("deck.pdf", [.red])
+    try FileManager.default.createDirectory(at: try library.url("x\u{600}"), withIntermediateDirectories: true)
+    let factory = OwnPlayerFactory(libraryRoot: library.root, outputPixelSize: CGSize(width: 160, height: 90))
+    for path in ["x\u{600}/../deck.pdf", "../\u{301}deck.pdf"] {
+        #expect(throws: PlayerError.fileMissing, "\(path)") {
+            _ = try factory.makePlayer(for: testItem("A", .pdf, path), mode: .primary)
+        }
+    }
+}

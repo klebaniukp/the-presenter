@@ -62,12 +62,17 @@ package enum LibraryTitle {
     /// Without control and bidirectional-override characters, in NFC, without space at the ends, at most
     /// `limit` characters; "Untitled" if nothing is left.
     package static func cleaned(_ title: String, limit: Int = LibraryLimits().titleCharacters) -> String {
-        var scalars = String.UnicodeScalarView()
-        scalars.append(contentsOf: title.unicodeScalars.lazy.filter { !isRemoved($0) })
-        let normal = String(scalars).precomposedStringWithCanonicalMapping
+        let normal = visible(title).precomposedStringWithCanonicalMapping
         let short = normal.trimmingCharacters(in: .whitespaces).prefix(limit)
         let result = String(short).trimmingCharacters(in: .whitespaces)
         return result.isEmpty ? untitled : result
+    }
+
+    /// Without control and bidirectional-override characters, so that printing it does only what it shows.
+    package static func visible(_ text: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        scalars.append(contentsOf: text.unicodeScalars.lazy.filter { !isRemoved($0) })
+        return String(scalars)
     }
 
     private static func isRemoved(_ scalar: Unicode.Scalar) -> Bool {

@@ -240,3 +240,22 @@ private func alias(at url: URL, to target: URL) throws {
         #expect(try await place.inspect(deep).files.map(\.path) == ["a/b/c"])
     }
 }
+
+/// The name of a file may begin with a combining mark: it is still the last part of its path, and a hidden file with
+/// such a name is still hidden.
+@Test func namesThatBeginWithAMarkAreTakenByBytes() async throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let pictures = folder.appendingPathComponent("pictures", isDirectory: true)
+    try FileManager.default.createDirectory(at: pictures, withIntermediateDirectories: false)
+    try Data("x".utf8).write(to: folder.appendingPathComponent("\u{301}a.pdf"))
+    for name in ["\u{301}b.png", ".\u{301}c.png"] {
+        try Data("x".utf8).write(to: pictures.appendingPathComponent(name))
+    }
+    let inspector = SourceInspector(libraryRoot: folder.appendingPathComponent("pictures-library"))
+    try FileManager.default.createDirectory(at: inspector.libraryRoot, withIntermediateDirectories: false)
+    let deck = try await inspector.inspect(folder.appendingPathComponent("\u{301}a.pdf"))
+    #expect(deck.path.utf8.split(separator: UInt8(ascii: "/")).last?.elementsEqual("\u{301}a.pdf".utf8) == true)
+    let images = try await inspector.inspect(pictures)
+    #expect(images.files.count == 1)
+}
