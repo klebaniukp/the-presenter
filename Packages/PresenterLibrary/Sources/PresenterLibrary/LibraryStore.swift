@@ -349,18 +349,9 @@ extension LibraryID {
     var log: String { rawValue.uuidString }
 }
 
-/// The issues that the library itself reports. The texts are those of the catalogue.
+/// The issue that only the library reports. The text is that of the catalogue.
 extension PreflightIssue {
     static let checkCrashed = PreflightIssue(
         id: "check.crashed", severity: .red,
         text: "Checking this file stopped the app twice. Do not use it without a test.", slides: [])
-    static let checkNotStarted = PreflightIssue(
-        id: "check.timeout", severity: .red,
-        text: "Checking this file took too long. Test it before the show.", slides: [])
-    static let assetsNotStored = PreflightIssue(
-        id: "assets.missing", severity: .amber,
-        text: "There is no safe-mode copy, so nothing takes over if this item fails.", slides: [])
-    static let contentReplaced = PreflightIssue(
-        id: "file.damaged", severity: .red,
-        text: "The file is damaged or is not what its name says.", slides: [])
 }
