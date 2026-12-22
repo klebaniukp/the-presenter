@@ -100,6 +100,15 @@ extension PageCheck {
         id: "pdf.blank", severity: .amber, text: "Every page is white. The file may be damaged.", slides: [])
     static let pdfComments = PreflightIssue(
         id: "pdf.comments", severity: .note, text: "Comments in the PDF are shown only as speaker notes.", slides: [])
+    static let pdfMedia = PreflightIssue(
+        id: "pdf.media", severity: .amber,
+        text: "Video, sound or other media on these pages will not play. Show it as a separate item.", slides: [])
+    static let pdfScripts = PreflightIssue(
+        id: "pdf.scripts", severity: .note,
+        text: "Buttons or animations that need a script or another program will not work.", slides: [])
+    static let pdfPartlyChecked = PreflightIssue(
+        id: "pdf.partly-checked", severity: .amber,
+        text: "This PDF is too complex to be checked fully for video and sound. Test it before the show.", slides: [])
     static let notesShortened = PreflightIssue(
         id: "pdf.notes-shortened", severity: .amber,
         text: "Some speaker notes are too long and are cut short in the safe-mode copy.", slides: [])
