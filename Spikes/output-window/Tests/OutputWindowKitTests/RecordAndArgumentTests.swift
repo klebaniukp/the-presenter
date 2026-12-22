@@ -99,6 +99,18 @@ private func window(_ display: String, seconds: Int = 60, policy: Policy = .acce
         ["reveal", "--engine", "keynote", "--level", "25", "--method", "order", "--cycles", "2", "--display", "D1"],
         .reveal(.keynote, level: 25, .order, cycles: 2, window("D1"))
     ),
+    (
+        ["capture", "--engine", "keynote", "--level", "1000", "--display", "D1"],
+        .capture(.keynote, level: 1000, .window, ask: false, window("D1"))
+    ),
+    (
+        ["capture", "--ask", "--engine", "powerpoint", "--output", "cover", "--level", "25", "--display", "D2"],
+        .capture(.powerpoint, level: 25, .cover, ask: true, window("D2"))
+    ),
+    (
+        ["capture", "--engine", "keynote", "--level", "25", "--output", "window", "--display", "D1", "--ask"],
+        .capture(.keynote, level: 25, .window, ask: true, window("D1"))
+    ),
     (["note", "0", "yes"], note("0", true)),
     (["note", "10P", "no", "a flash | twice"], note("10P", false, "a flash | twice")),
     (["note", "3", "--run", "r1", "yes"], note("3", true, run: "r1")),
@@ -122,6 +134,12 @@ func argumentsAreParsed(arguments: [String], expected: Command) throws {
     ["cover", "--engine", "keynote", "--display", "D1"],
     ["reveal", "--engine", "keynote", "--level", "25", "--display", "D1"],
     ["reveal", "--engine", "keynote", "--level", "25", "--method", "fade", "--display", "D1", "--cycles", "0"],
+    ["capture", "--engine", "keynote", "--display", "D1"], ["capture", "--level", "25", "--display", "D1"],
+    ["capture", "--engine", "keynote", "--level", "25"],
+    ["capture", "--engine", "keynote", "--level", "25", "--display", "D1", "--output", "screen"],
+    ["capture", "--engine", "keynote", "--level", "25", "--display", "D1", "--ask", "yes"],
+    ["capture", "--engine", "keynote", "--level", "25", "--display", "D1", "--ask", "--ask"],
+    ["cover", "--engine", "keynote", "--level", "25", "--display", "D1", "--ask"],
     ["note"], ["note", "1"], ["note", "12", "yes"], ["note", "8k", "yes"], ["note", "1", "maybe"],
     ["note", "1", "yes", "two", "texts"], ["note", "1", "yes", "--run"],
     ["note", "1", "--run", "a", "--run", "b", "yes"],
