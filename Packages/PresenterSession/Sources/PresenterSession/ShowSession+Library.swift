@@ -88,7 +88,7 @@ extension ShowSession {
             for await change in changes { self?.follow(change) } // ends when the library closes
         }
         guard status.isRunning else { return }
-        noteMissing()
+        noteMissing(in: state.show)
         edit { _ in }
         startSaving()
         resumeChecksIfDue()
@@ -99,6 +99,7 @@ extension ShowSession {
         note("library open: failed \(error), late=\(openWaiter == nil), \(Self.milliseconds(since: began)) ms")
         if error == .inUse {
             // The show file belongs to the other copy too.
+            if stage.saver != nil { fileHold = .lost }
             stage.saver = nil
             status.isSaving = false
         } else if status.isRunning {
@@ -153,38 +154,46 @@ extension ShowSession {
 
     // MARK: The end
 
-    /// At quit, once: the last save, for a limited time, then the library. The stage is left as it is.
+    /// At quit: the last save, then the library, together for a limited time. What is not done by then is left behind,
+    /// and the end of the process ends it. Every call returns when that is over. The stage is left as it is, but what
+    /// happens on it from here on is not saved.
     public func close() async {
-        guard !isClosed else { return }
-        isClosed = true
-        hasLaunched = true
-        status.isRunning = false
-        stopWaiting()
-        let isSaved = await finishSaving()
-        stage.saver = nil // from here on the file may be another copy's
-        await library?.close()
-        note("closed: saved=\(isSaved)")
+        if closing == nil {
+            isClosed = true
+            hasLaunched = true
+            status.isRunning = false
+            stopWaiting()
+            // Before anything is awaited: an event in between would be saved after the end.
+            let (saver, isSaved) = (stage.saver, stage.unsaved == nil)
+            stage.saver = nil
+            closing = Task { await shutDown(saver, isSaved: isSaved) }
+        }
+        await closing?.value
     }
 
-    /// `flush` does not return while a write hangs, so it is left behind when the time is up.
-    private func finishSaving() async -> Bool {
-        guard let saver = stage.saver else { return stage.unsaved == nil }
-        return await withCheckedContinuation { waiter in
+    /// Neither `flush` nor the library returns while a file call hangs, so neither is awaited without the time limit.
+    private func shutDown(_ saver: ShowSaver?, isSaved: Bool) async {
+        let library = library
+        let outcome = await withCheckedContinuation { waiter in
             closeWaiter = waiter
             let timer = Task { [weak self, sleep, closeSeconds] in
                 guard (try? await sleep(closeSeconds)) != nil else { return }
-                self?.endSaving(false)
+                self?.endClosing("time is up")
+                // In case the save is what hangs. A second call only waits for the first.
+                await library?.close()
             }
             Task { [weak self] in
-                let isSaved = await saver.flush()
+                let isSaved = await saver?.flush() ?? isSaved
+                await library?.close() // after the save: from here on the file may be another copy's
                 timer.cancel()
-                self?.endSaving(isSaved)
+                self?.endClosing("saved=\(isSaved)")
             }
         }
+        note("closed: \(outcome)")
     }
 
-    private func endSaving(_ isSaved: Bool) {
-        closeWaiter?.resume(returning: isSaved)
+    private func endClosing(_ outcome: String) {
+        closeWaiter?.resume(returning: outcome)
         closeWaiter = nil
     }
 }

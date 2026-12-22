@@ -91,6 +91,8 @@ Verified (run): after an entry was deleted under a running show, the loop went o
 - **Writer:** `ShowSaver`, a serial queue holding only the newest state. `save` returns at once. After a write, sync the file† (`.atomic` is not known to sync; not verified).
 - **Failure:** keep the state, log once, `isSaving = false`, try again every 5 s and with each new state. The show goes on.
 - **Second copy running (`.inUse`):** play, but do not save and do not move the file aside† (read it with `ShowSnapshot.decode`): it belongs to the other copy. Saving starts if the library opens later.
+- **Saving starts after another copy may have had the file:** read it again first. Unchanged or gone: save. Damaged: move it aside. Another show in it, and nothing edited here: take that show (`status.otherShow = .taken`; the stage goes on). Edited here too: keep a copy of it as `show.json.replaced-…` (`.keptAside(url)`), then save. If it cannot be kept, do not save, and try again every 5 s.
+- **Leftovers:** a crash inside a save leaves `show.json.new-<UUID>`. The copy that has the library open removes files of exactly that name, before its own first save. Never with `.inUse` or another failure: they may be another copy's save in progress.
 
 ## Contracts
 
@@ -156,7 +158,7 @@ public enum RemovalError: Error, Equatable, Sendable { case onStage, inShow([Ite
     public func send(_ action: InputAction)
     public func edit(_ change: (inout Show) -> Void) // not from inside a StageOutput call
     public func remove(_ id: LibraryID) async throws(RemovalError)
-    public func close() async                  // at quit: last save (at most 2 s), then the library
+    public func close() async                  // at quit: last save, then the library, together at most 2 s
 }
 ```
 
@@ -200,6 +202,8 @@ Verified (run): `.inUse`, `.damaged` and `.newerVersion` libraries, a newer show
 2. **The file checks run in the app and can crash it** (issue #61). They start only after the stage is up, and at most twice per file.
 3. **A deck or loop that crashes the app after it is showing** is started again at every launch if it is the loop. Bearable while relaunch is manual; automatic relaunch needs a counter first.
 4. **M8 bypassing `edit` or `remove`** would bring back lost updates and deleted files. The controller is therefore private; `library.remove` is still reachable, so the comment and M8's review must hold it.
+5. **Two copies over a library that does not open** (`.damaged`, `.newerVersion`, `.notWritable`): nobody holds the lock, so both save to one file and the last one wins. Unusual, accepted, no lock file.
+6. **Writes left behind by `close`** (it gives up after 2 s) can still land while the process lives. Harmless as `close` is for quitting only. If the app ever keeps running after `close`, this needs another look.
 
 ## Units of work
 
