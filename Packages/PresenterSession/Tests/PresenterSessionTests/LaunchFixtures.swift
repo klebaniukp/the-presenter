@@ -181,7 +181,7 @@ final class Gate: Sendable {
     }
 
     init(_ state: ShowState? = nil, in folder: TemporaryFolder? = nil, open: @escaping Open = realOpen,
-         resumeError: (any Error)? = nil) throws {
+         resumeError: (any Error)? = nil, willWrite: @escaping @Sendable () -> Void = {}) throws {
         let folder = try folder ?? TemporaryFolder()
         self.folder = folder
         let file = ShowFile(url: folder.showFile)
@@ -194,6 +194,7 @@ final class Gate: Sendable {
                 return try await open(root)
             },
             write: { [saved] state in
+                willWrite()
                 try file.write(state)
                 saved.add(state)
             },
@@ -203,6 +204,15 @@ final class Gate: Sendable {
                 await library.resumeUnfinished()
             },
             sleep: { [clock] in try await clock.sleep($0) }, note: { [journal] in journal.add("log: \($0)") })
+    }
+
+    /// For an `open` that says `inUse` each time: launches, and lets the time to open run out.
+    func launchWhileInUse() async {
+        let launch = Task { await session.launch() }
+        await eventually("asks again") { clock.pending == [0.25, 5] }
+        clock.pass(5)
+        await launch.value
+        clock.pass(0.25) // the open task ends
     }
 
     /// The calls without the log.
