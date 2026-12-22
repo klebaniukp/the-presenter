@@ -261,6 +261,7 @@ private let storedCaseNames: [(stored: [String], expected: [String])] = [
     ([Cover.none, .black, .frozen].map(\.rawValue), ["none", "black", "frozen"]),
     ([ShowPhase.loop, .situational, .presenting, .transitioning, .black, .frozen].map(\.rawValue),
      ["loop", "situational", "presenting", "transitioning", "black", "frozen"]),
+    (PDFNotesPlacement.allCases.map(\.rawValue), ["right", "left", "top", "bottom"]),
 ]
 
 @Test(arguments: storedCaseNames)
@@ -270,6 +271,15 @@ func storedNames(stored: [String], expected: [String]) {
 
 @Test func emptyContentIsStoredByName() throws {
     #expect(String(decoding: try JSONEncoder().encode(Content.empty), as: UTF8.self) == #"{"empty":{}}"#)
+}
+
+@Test(arguments: PDFNotesPlacement.allCases)
+func pdfNotesRoundTrips(placement: PDFNotesPlacement) throws {
+    var item = closing
+    item.pdfNotes = placement
+    let data = try ShowSnapshot.encode(ShowState(show: Show(queue: [item])), savedAt: savedAt)
+    #expect(String(decoding: data, as: UTF8.self).contains(#""pdfNotes":"\#(placement.rawValue)""#))
+    #expect(try ShowSnapshot.decode(data).state.show.queue == [item])
 }
 
 // MARK: - Unreadable data
