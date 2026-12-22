@@ -249,6 +249,7 @@ private let goTo7 = Cell.send(.goTo(slide: 7))
 private let nothing = Cell.ignored(.nothingToShow)
 private let away = Cell.ignored(.notPresenting)
 private let noGuard = Cell.ignored(.noEndGuard)
+private let none = Cell.ignored(.unavailable)
 private let iced = Cell.ignored(.frozen)
 private let next = Cell.send(.next)
 private let back = Cell.send(.previous)
@@ -311,6 +312,10 @@ private let commandCases: [TableCase] = [
         noGuard, noGuard, noGuard, noGuard,
         noGuard, noGuard, noGuard, confirmsToB, noGuard,
         noGuard, noGuard, noGuard, noGuard),
+    row(.command("dismissResume", .dismissResume), // no column has one to dismiss
+        none, none, none, none,
+        none, none, none, none, none,
+        none, none, none, none),
 ].flatMap { $0 }
 
 private let playerCases: [TableCase] = [
@@ -595,6 +600,52 @@ func returnToWhileStarting(name: String, before: ShowState, slide: Int, mode: Pl
     #expect(step.state.playback?.position.slide == slide, "\(name)")
 }
 
+// MARK: - The pending resume
+
+private let pendingA = Interruption(point: ResumePoint(item: .A, slide: 4), savedAt: 1_800_000_000, wasStarting: false)
+
+/// The column as it is after a restart that found A interrupted. Only for columns without a deck on.
+private func pending(_ column: Column) -> ShowState {
+    var state = column.state
+    state.interruption = pendingA
+    return state
+}
+
+/// Only a deck that starts, or the operator, ends the offer.
+@Test(arguments: [
+    ("loop", .N, [.command(.goLoop)], true),
+    ("loop shown", .TL, [.player(PlaybackID(3), .started(Position(slide: 1)))], true),
+    ("loop by its id", .S, [.command(.returnTo(Item.L.id, slide: 1))], true),
+    ("situational", .L, [.command(.goSituational)], true),
+    ("loop fails, down to black", .L, [.player(PlaybackID(1), .failed(reason: "boom")), .timerFired(.transition(PlaybackID(2)))], true),
+    ("black and back", .L, [.input(.black), .input(.black)], true),
+    ("freeze", .L, [.command(.freeze)], true),
+    ("edit", .L, [.showEdited(Show(loop: .L))], true),
+    ("clicker over the loop", .L, [.input(.next)], true),
+    ("unknown item", .L, [.command(.goItem(unknownID))], true),
+    ("the deck itself", .L, [.command(.returnTo(Item.A.id, slide: 4))], false),
+    ("another deck", .L, [.command(.goItem(Item.C.id))], false),
+    ("next in queue", .N, [.command(.goNextInQueue)], false),
+    ("a deck that then fails", .L, [.command(.goItem(Item.C.id)), .player(PlaybackID(2), .failed(reason: "boom")),
+                                    .player(PlaybackID(3), .failed(reason: "boom"))], false),
+    ("dismissed", .L, [.command(.dismissResume)], false),
+] as [(String, Column, [ShowEvent], Bool)])
+func interruption(name: String, column: Column, events: [ShowEvent], stays: Bool) {
+    let state = events.reduce(pending(column)) { $0.after($1) }
+    #expect(state.interruption == (stays ? pendingA : nil), "\(name)")
+}
+
+/// Dismissing touches nothing else, whatever is on stage; a second one finds nothing.
+@Test(arguments: [Column.N, .L, .S, .TL])
+func dismissResume(column: Column) {
+    let step = pending(column).step(.command(.dismissResume))
+    let phase = column.state.phase
+    let log = LogEntry(event: .command(.dismissResume), from: phase, to: phase, outcome: .handled)
+    #expect(step.state == column.state)
+    #expect(step.effects == [.persist, .log(log)])
+    #expect(step.state.step(.command(.dismissResume)).outcome == .ignored(.unavailable))
+}
+
 // MARK: - Covers
 
 @Test func coverOrder() {
@@ -649,7 +700,7 @@ func guardTimer(name: String, token: UInt64, clears: Bool) {
 
 private let allEvents: [TableEvent] = [
     .input(.next), .input(.previous), .input(.black), .command("freeze", .freeze),
-    .command("confirmEnd", .confirmEnd),
+    .command("confirmEnd", .confirmEnd), .command("dismissResume", .dismissResume),
     .command("goLoop", .goLoop), .command("goSituational", .goSituational),
     .command("goNextInQueue", .goNextInQueue), .command("goItem(A)", .goItem(Item.A.id)),
     .command("goItem(unknown)", .goItem(unknownID)), .command("returnTo(A,7)", .returnTo(Item.A.id, slide: 7)),
