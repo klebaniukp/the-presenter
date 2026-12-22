@@ -107,7 +107,7 @@ A session exists only if its initialiser succeeded, so all callers have the same
 
 ## Not verified
 
-Everything live: that the hot key and double-click arrive while another app is in front; that macOS removes the window after `_exit`; how closing Terminal really ends the process; stacking, Spaces, levels, focus, and both activation policies; that the display callback comes on the main thread (if not, the process stops, which removes the window); display changes, sleep and lid; whether the first sample, 50 ms after ordering in, is already right; whether fades show in the window list's alpha.
+Everything live: that the hot key and double-click arrive while another app is in front; that macOS removes the window after `_exit`; how closing Terminal really ends the process; stacking, Spaces, levels, focus, and both activation policies; that the display callback comes on the main thread (if not, the process crashes; **corrected in the fix round:** in the debug build that froze it for 30 s or longer with its window up, and only since that fix does a crash end it at once); display changes, sleep and lid; whether the first sample, 50 ms after ordering in, is already right; whether fades show in the window list's alpha.
 
 ## Notes for U3
 
@@ -146,3 +146,66 @@ Status: done, not committed. The hard rules held: no window shown, nothing launc
 | grep for home paths and UUIDs | only the made-up test UUID |
 
 Not verified: the live behaviour, as before. If the editor already covers the target and the engine reuses that window for the show, no show is found; the spec accepts this.
+
+## Fix round (exit review), 2026-12-22
+
+Status: all three findings of `review-exits.md` fixed, not committed. The hard rules held: no window shown, nothing launched, no prompt.
+
+**Retraction.** This report said that a crash "stops the process, which removes the window". That was wrong for the debug build in a terminal: Swift's crash reporter stopped all threads and waited 30 s for a key, or without end after space, so every exit and the time limit were dead. The sentence is corrected in place above.
+
+### 1. Crashes and Control-\ (blocking)
+
+- `Exits.swift`: `SignalRules` lists what happens to each signal. `SystemExits.watchSignals` first sets SIGQUIT, SIGABRT, SIGTRAP, SIGILL, SIGSEGV, SIGBUS and SIGFPE to `SIG_DFL`. It runs in the session's initialiser, before a window can be made.
+- `self-check` has a new line, `crashes and Control-\ end the process at once`. It takes the signals over itself, runs the real `watchSignals`, and reads the result back with `sigaction`, so it also works outside a terminal. It exits 1 if one is not at its default.
+
+**Can the crash reporter come back?** Looked up in the Swift sources (`stdlib/public/runtime/Backtrace.cpp` and `CrashHandlerMacOS.cpp`, `main`; the signal part is the same in `release/6.2`) and `docs/Backtracing.rst`:
+- The handlers are installed once, from a static initialiser when the runtime is loaded, so before `main`. I found no later call in these two files.
+- They cover exactly the seven signals above. Dispositions belong to the process, so they hold for every thread.
+- The runtime takes over a signal only if it is at its default at that moment.
+- `SWIFT_BACKTRACE=enable=no` would also turn it off, but it is read at launch, so the owner would have to set it each time. Not used.
+- The installed runtime is Apple's build; that it matches these sources is supported by the probe, not proven.
+
+**Probe** (scratch folder, no window): debug build of the kit and the real `SystemExits.swift`, with `NSApplication.run()`, accessory policy, a limit of 5 s and a "window" that only prints. A Python script started it with `pty.fork()`, so stdin, stdout and stderr were a pseudo-terminal, without `SWIFT_BACKTRACE`. The trigger came 1 s after the "window" was shown. Control-\ was sent as the key's byte, 0x1C.
+
+| Case | With the fix | Before the fix |
+|---|---|---|
+| (a) Control-\ | SIGQUIT at once, no prompt | prompt, ended after 31 s |
+| (b) failed `precondition`, main thread | SIGTRAP at once, no prompt | not run |
+| (c) failed `precondition`, background thread | SIGTRAP at once, no prompt | prompt, ended after 33 s |
+| (d) failed `MainActor.assumeIsolated`, background thread | SIGTRAP at once, no prompt | not run (reviewer: 30 s) |
+
+"At once" is within the measuring error, about 0.05 s. Not reproduced: Terminal.app itself, pressing space at the prompt, and a real window being removed. The reviewer's advice to repeat Control-\ on the real tool with a window still stands.
+
+The probes left 5 crash logs in the system's diagnostic reports folder. Nothing was deleted there.
+
+### 2. A display that returns with Terminal on it
+
+`OutputSession.displaysChanged` runs `safetyCheck` before it shows the window on a returned or changed display. If it refuses, the window is hidden, the reason goes into the run and the console, and every sample asks again. So the window comes back by itself once Terminal has moved away. A repeated signal with an unchanged, visible window is not checked again.
+
+Consequence: `pin` counts that time as hidden, and `ladder`, `cover` and `reveal` end as "the display went away".
+
+### 3. Tests that hold the limit and the order in place
+
+`showingAgainDoesNotRestartTheLimit`, `revealCyclesDoNotExtendTheLimit` (3 cases), `theLimitRunsBeforeTheWindowIsFirstShown`, `thereIsOnlyOneWindow`, `aHiddenPlacementKeepsTheWindowOffTheScreen`. Also new: `everySignalHasARule` (finding 1) and `aReturnedDisplayWithTerminalOnItStaysFree` (finding 2, 4 cases).
+
+### Checks
+
+| Check | Result |
+|---|---|
+| `swift build` after deleting `.build` | exit 0, 0 warnings |
+| `swift test`, twice | exit 0 both, 73 tests |
+| `--help` / `table` / `self-check` | exit 0 each, `self-check` also in a pseudo-terminal; 49 lines `not run`, equal to `FINDINGS.md`; `on-screen windows of this process: 0` |
+| `scripts/test.sh` | exit 0, `All 6 packages passed` |
+| grep for home paths and UUIDs | only the made-up test UUID |
+
+| Fix reverted (each restored byte-identical) | Fails |
+|---|---|
+| SIGQUIT dropped from the list | `everySignalHasARule` |
+| `SIG_DFL` no longer applied | `self-check` exits 1. **`swift test` still passes**, because `SystemExits.swift` is not in the test target |
+| No check when a display returns | `aReturnedDisplayWithTerminalOnItStaysFree` |
+| Every showing restarts the limit | `showingAgainDoesNotRestartTheLimit`, `revealCyclesDoNotExtendTheLimit` |
+| Limit starts only after the first showing | `theLimitRunsBeforeTheWindowIsFirstShown` |
+| Second window allowed | `thereIsOnlyOneWindow` |
+| `orderIn` ignores a hidden placement | `aHiddenPlacementKeepsTheWindowOffTheScreen` |
+
+Line numbers in the read-through: `OutputSession.swift` is unchanged up to line 176. The check on return is at 242 and the re-show at 255 (was 246). In `Exits.swift`, signals, timer and hot key are now at 117, 120 and 121.

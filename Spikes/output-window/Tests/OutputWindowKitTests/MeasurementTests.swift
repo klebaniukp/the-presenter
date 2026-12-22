@@ -347,6 +347,15 @@ func revealing(method: RevealMethod) async throws {
     #expect(short.note == "not measured: ended by mouse")
 }
 
+@MainActor
+@Test(arguments: RevealMethod.allCases)
+func revealCyclesDoNotExtendTheLimit(method: RevealMethod) async throws {
+    let world = worldWithShow(layer: 1000)
+    #expect(try await revealRun(method, cycles: 100, in: world).note == "not measured: ended by time")
+    // The show starts after 1 s, and the limit of 60 s with it.
+    #expect(abs(world.time - 61) < 0.2)
+}
+
 /// Covers the whole target from the start: a maximised editor or a show that is already running.
 private let alreadyThere = engineShow(layer: 0, id: 40)
 

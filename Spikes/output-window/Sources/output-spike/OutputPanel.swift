@@ -121,6 +121,7 @@ func selfCheck() -> Int32 {
     ]
     let pid = Int(getpid())
     let onScreen = windowList(.optionOnScreenOnly).count { $0.pid == pid }
+    let crashesEnd = SystemExits.crashesEndAtOnce()
     let checks = [
         ("level \(panel.level.rawValue)", panel.level.rawValue == screenSaverLevel),
         ("collection behaviour \(panel.collectionBehavior.rawValue)", panel.collectionBehavior == expected),
@@ -128,6 +129,7 @@ func selfCheck() -> Int32 {
         ("canBecomeMain \(panel.canBecomeMain)", !panel.canBecomeMain),
         ("accepts mouse events \(!panel.ignoresMouseEvents)", !panel.ignoresMouseEvents),
         ("has a window id before it is shown \(window.id > 0)", window.id > 0),
+        ("crashes and Control-\\ end the process at once \(crashesEnd)", crashesEnd),
         ("visible \(panel.isVisible)", !panel.isVisible),
         ("on-screen windows of this process: \(onScreen)", onScreen == 0),
     ]

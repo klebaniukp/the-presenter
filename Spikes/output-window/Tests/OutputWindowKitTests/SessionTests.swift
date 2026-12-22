@@ -49,6 +49,35 @@ func theTimeLimitClosesTheWindow(seconds: Int) async throws {
     #expect(asleep.count("close") == 1)
 }
 
+@MainActor
+@Test func theLimitRunsBeforeTheWindowIsFirstShown() throws {
+    let world = World()
+    let session = try world.session(seconds: 5)
+    try session.prepareWindow(level: 1000)
+    world.advance(5.1)
+    #expect(world.count("close") == 1)
+    session.orderIn()
+    #expect(world.count("front") == 0)
+}
+
+@MainActor
+@Test func showingAgainDoesNotRestartTheLimit() async throws {
+    let world = World()
+    let session = try world.session(seconds: 5)
+    try session.prepareWindow(level: 1000)
+    session.orderIn()
+    for time in 1...7 {
+        world.at(Double(time)) {
+            session.orderOut()
+            session.orderIn()
+        }
+    }
+    while await session.pause() {}
+    #expect(abs(world.time - 5) < 0.11)
+    #expect(world.count("front") >= 5)
+    #expect(world.count("close") == 1)
+}
+
 // MARK: The other exits
 
 struct ExitCase: Sendable, CustomTestStringConvertible {
@@ -122,6 +151,24 @@ func eachExitClosesTheWindowOnce(_ test: ExitCase) async throws {
     #expect(world.window == nil)
     #expect(world.count("front") == 0)
     #expect(sink.records.last?.note == "not measured: the hot key could not be registered")
+}
+
+@MainActor
+@Test func thereIsOnlyOneWindow() throws {
+    let world = World()
+    let session = try world.session()
+    try session.prepareWindow(level: 1000)
+    session.orderIn()
+    try session.prepareWindow(level: 25)
+    #expect(world.count("made") == 1)
+    #expect(world.window?.level == 1000)
+}
+
+@Test func everySignalHasARule() {
+    #expect(SignalRules.endAtOnce == [SIGQUIT, SIGABRT, SIGTRAP, SIGILL, SIGSEGV, SIGBUS, SIGFPE])
+    #expect(SignalRules.ignored == [SIGTSTP, SIGTTIN, SIGTTOU])
+    #expect(SignalRules.handled == [SIGINT, SIGTERM, SIGHUP])
+    #expect(SignalRules.handled.allSatisfy { CloseCause(signal: $0) != nil })
 }
 
 // MARK: The watchdog
@@ -359,6 +406,49 @@ func aRemovedDisplayHidesTheWindowFirstAndItsReturnSetsTheFrameFirst(signal: Dis
     #expect(world.events == ["frame", "front"])
     #expect(world.window?.frame == returned.bounds)
     #expect(sink.records.count == logged + 2)
+}
+
+@MainActor
+@Test func aHiddenPlacementKeepsTheWindowOffTheScreen() throws {
+    let world = World()
+    let session = try world.session()
+    try session.prepareWindow(level: 1000)
+    world.connected = [second]
+    session.displaysChanged(.callback)
+    session.orderIn()
+    #expect(world.count("front") == 0)
+
+    world.connected = [target, second]
+    session.displaysChanged(.callback)
+    #expect(world.count("front") == 1)
+}
+
+@MainActor
+@Test(arguments: [DisplaySignal.callback, .notification, .wake, .sampling])
+func aReturnedDisplayWithTerminalOnItStaysFree(signal: DisplaySignal) throws {
+    let world = World()
+    let sink = FakeSink()
+    let session = try world.session(sink: sink)
+    try session.prepareWindow(level: 1000)
+    session.orderIn()
+
+    // Lid closed: Terminal moves to the target. Lid open: it is still there.
+    world.connected = [target]
+    session.displaysChanged(signal)
+    world.others = [Window(id: 1, pid: terminalPID, layer: 0, bounds: target.bounds, alpha: 1)]
+    world.connected = [target, second]
+    session.displaysChanged(signal)
+    let logged = sink.records.count
+    session.displaysChanged(signal)
+    #expect(world.window?.isOnScreen == false)
+    #expect(world.count("front") == 1)
+    #expect(sink.records.last?.note.contains("terminalOnTarget") == true)
+    #expect(sink.records.count == logged)
+
+    world.others = [terminalAway]
+    session.displaysChanged(signal)
+    #expect(world.window?.isOnScreen == true)
+    #expect(world.count("front") == 2)
 }
 
 @MainActor

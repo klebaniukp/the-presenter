@@ -42,11 +42,12 @@ struct SystemExits: ExitSources {
     }
 
     func watchSignals(_ action: @escaping @Sendable (Int32) -> Void) {
-        // Control-Z or a background write would stop the process with its window on screen and every
-        // exit dead.
-        for number in [SIGTSTP, SIGTTIN, SIGTTOU] { signal(number, SIG_IGN) }
+        // The Swift runtime installs its crash handlers once, when it is loaded, and for the whole process,
+        // so they do not come back after this.
+        for number in SignalRules.endAtOnce { signal(number, SIG_DFL) }
+        for number in SignalRules.ignored { signal(number, SIG_IGN) }
         let queue = DispatchQueue(label: "output-spike.signals", qos: .userInteractive)
-        for number in [SIGINT, SIGTERM, SIGHUP] {
+        for number in SignalRules.handled {
             let source = DispatchSource.makeSignalSource(signal: number, queue: queue)
             // `@Sendable`: otherwise the closure belongs to the main actor, but it runs on `queue`.
             source.setEventHandler { @Sendable in action(number) }
@@ -54,6 +55,18 @@ struct SystemExits: ExitSources {
             Self.sources.append(source)
             // Only now: the default action ends the process, which is a safe way out until here.
             signal(number, SIG_IGN)
+        }
+    }
+
+    /// Whether crashes and Control-\ end the process at once after `watchSignals`, read back from the
+    /// system. Takes these signals over first, as Swift's crash reporter does in a terminal only.
+    @MainActor static func crashesEndAtOnce() -> Bool {
+        for number in SignalRules.endAtOnce { signal(number) { _ in _exit(1) } }
+        SystemExits().watchSignals { _ in _exit(1) }
+        return SignalRules.endAtOnce.allSatisfy { number in
+            var now = sigaction()
+            return sigaction(number, nil, &now) == 0
+                && unsafeBitCast(now.__sigaction_u.__sa_handler, to: Int.self) == 0
         }
     }
 

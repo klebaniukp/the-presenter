@@ -234,7 +234,16 @@ public final class OutputSession {
     /// Sampling only acts on a change: otherwise it would keep pushing the window to the front.
     public func displaysChanged(_ signal: DisplaySignal, added: Bool = false) {
         guard let window, !isClosed else { return }
-        let next = placement(target: target, displays: desktop.displays())
+        var next = placement(target: target, displays: desktop.displays())
+        // macOS may have moved Terminal to this display meanwhile. While it is there the window stays
+        // hidden; sampling asks again.
+        if case .show = next, next != current {
+            do {
+                _ = try Self.checked(target: target, desktop: desktop, terminalPID: terminalPID)
+            } catch {
+                next = .hide(reason: "refused, \(error)")
+            }
+        }
         let changed = next != current
         if case .hide = next { window.orderOut() }
         let wasHidden = if case .hide = current { true } else { false }
@@ -253,6 +262,7 @@ public final class OutputSession {
         case .hide(let reason):
             returnedAt = nil
             note = "hidden: \(reason)"
+            run.say("The window is hidden: \(reason). Terminal has to be on the other display.")
         case .show:
             if wasHidden, returnedAt == nil { returnedAt = clock.steady }
             note = wasHidden ? "shown again" : "display changed, frame set again"
