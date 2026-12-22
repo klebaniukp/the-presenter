@@ -85,10 +85,12 @@ private final class FakeSource: PageSource, @unchecked Sendable {
 /// Time that passes only when a test says so.
 private final class ManualClock: @unchecked Sendable {
     private let lock = NSLock()
-    private var sleepers: [Int: (seconds: Double, continuation: CheckedContinuation<Void, any Error>)] = [:]
+    private var sleepers: [Int: (seconds: Double, due: Double, continuation: CheckedContinuation<Void, any Error>)] = [:]
+    private var _now = 0.0
     private var cancelled: Set<Int> = []
     private var nextID = 0
 
+    var now: Double { lock.withLock { _now } }
     var pending: [Double] { lock.withLock { sleepers.values.map(\.seconds).sorted() } }
 
     func sleep(_ seconds: Double) async throws {
@@ -97,7 +99,7 @@ private final class ManualClock: @unchecked Sendable {
             try await withCheckedThrowingContinuation { continuation in
                 let isCancelled = lock.withLock {
                     if cancelled.contains(id) { return true }
-                    sleepers[id] = (seconds, continuation)
+                    sleepers[id] = (seconds, _now + seconds, continuation)
                     return false
                 }
                 if isCancelled { continuation.resume(throwing: CancellationError()) }
@@ -109,12 +111,20 @@ private final class ManualClock: @unchecked Sendable {
     }
 
     /// Ends every running sleep of this length.
-    func fire(_ seconds: Double) {
-        let due = lock.withLock {
-            let ids = sleepers.filter { $0.value.seconds == seconds }.keys
+    func fire(_ seconds: Double) { wake { length, _ in length == seconds } }
+
+    /// Lets time pass and ends the sleeps that are over by then.
+    func advance(_ seconds: Double) {
+        let now = lock.withLock { _now += seconds; return _now }
+        wake { _, due in due <= now }
+    }
+
+    private func wake(_ isOver: (_ seconds: Double, _ due: Double) -> Bool) {
+        let over = lock.withLock {
+            let ids = sleepers.filter { isOver($0.value.seconds, $0.value.due) }.keys
             return ids.compactMap { sleepers.removeValue(forKey: $0) }
         }
-        for sleeper in due { sleeper.continuation.resume() }
+        for sleeper in over { sleeper.continuation.resume() }
     }
 }
 
@@ -415,6 +425,90 @@ private let commandTable: [Row] = [
         try await until("slide 12") { !stage.events.isEmpty }
         #expect(stage.events == ["at 12/20"])
         try await until("no deadline") { stage.clock.pending.isEmpty }
+    }
+
+    /// What the renderer is busy with when a slide that is not prepared is asked for.
+    private enum Busy: CaseIterable { case neighbour, thumbnail }
+
+    /// Shows slide 5 of 30, then asks for slide 4 or 20 while the renderer has just begun something else.
+    /// Returns the slide asked for.
+    private func ask(_ stage: Stage, whileBusyWith busy: Busy) async throws -> Int {
+        try await stage.started(at: 5)
+        stage.source.hold()
+        let player = stage.player
+        let asked: Int
+        switch busy {
+        case .neighbour: // Next begins slide 8; slide 4 is no longer kept when the second Back asks for it
+            player.next()
+            try await until("slide 8 in work") { stage.source.renders.last == 8 && stage.source.isHolding }
+            player.previous()
+            player.previous()
+            asked = 4
+        case .thumbnail: // several wait: only the one in work may go first
+            for slide in 10...12 { Task { await player.image(for: slide, maxPixelSize: 8) } }
+            try await until("a thumbnail in work") { stage.source.renders.count == 5 && stage.source.isHolding }
+            player.goTo(slide: 20)
+            asked = 20
+        }
+        stage.events = []
+        try await until("the deadline") { stage.clock.pending == [5] }
+        return asked
+    }
+
+    /// The other render ends; waits until the asked slide is in work and a deadline runs.
+    private func finishOther(_ stage: Stage, thenRenders asked: Int) async throws {
+        stage.source.releaseOne()
+        try await until("slide \(asked) in work") {
+            stage.source.renders.last == asked && stage.source.isHolding && stage.clock.pending == [5]
+        }
+    }
+
+    /// Lets time pass; if that ends the deadline, waits for what follows.
+    private func pass(_ seconds: Double, _ stage: Stage) async throws {
+        stage.clock.advance(seconds)
+        try await until("time to pass") { !stage.clock.pending.isEmpty || !stage.events.isEmpty }
+    }
+
+    /// 3 s for the other render and 3 s for the slide: each is in time, the sum is not.
+    @Test(arguments: Busy.allCases) private func aSlideIsNotChargedForAnotherRender(busy: Busy) async throws {
+        let stage = Stage(FakeSource(count: 30))
+        let asked = try await ask(stage, whileBusyWith: busy)
+        try await pass(3, stage)
+        try await finishOther(stage, thenRenders: asked)
+        try await pass(3, stage)
+        #expect(stage.events.isEmpty)
+        stage.source.release()
+        try await until("an event") { !stage.events.isEmpty }
+        try await stage.idle()
+        #expect(stage.events == ["at \(asked)/30"])
+        #expect(stage.slideOnView == asked)
+        try await until("no deadline") { stage.clock.pending.isEmpty }
+    }
+
+    @Test(arguments: Busy.allCases) private func aHungSlideFailsWithinTenSecondsOfThePress(busy: Busy) async throws {
+        let stage = Stage(FakeSource(count: 30))
+        let asked = try await ask(stage, whileBusyWith: busy)
+        try await pass(4.75, stage)
+        try await finishOther(stage, thenRenders: asked)
+        try await pass(4.75, stage)
+        #expect(stage.events.isEmpty)
+        try await pass(0.25, stage)
+        #expect(stage.events == ["failed: slide not ready in time"])
+        #expect(stage.clock.now == 9.75)
+        stage.source.release()
+        try await stage.idle()
+        #expect(stage.events == ["failed: slide not ready in time"])
+    }
+
+    @Test(arguments: Busy.allCases) private func aHangInTheOtherRenderFailsAfterFiveSeconds(busy: Busy) async throws {
+        let stage = Stage(FakeSource(count: 30))
+        _ = try await ask(stage, whileBusyWith: busy)
+        try await pass(4.75, stage)
+        #expect(stage.events.isEmpty)
+        try await pass(0.25, stage)
+        #expect(stage.events == ["failed: slide not ready in time"])
+        stage.source.release()
+        try await stage.idle()
     }
 
     // MARK: Failures
