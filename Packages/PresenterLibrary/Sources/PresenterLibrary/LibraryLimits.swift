@@ -56,4 +56,13 @@ struct LibraryLimits: Sendable {
     var softwareVideoSize = CGSize(width: 1920, height: 1080) // the same without a hardware decoder
     var videoFrameRate: Float = 60.5 // over 60 a second, with room for rounding
     var soundLeadSeconds = 0.1 // sound before the first picture, which the player leaves out
+
+    // Slides, their safe-mode copies and thumbnails.
+    var safeSide = 3840 // longest side of a safe-mode picture
+    var safeQuality = 0.9 // JPEG
+    var thumbnailSide = 480
+    var thumbnailQuality = 0.8
+    var slowPageSeconds: TimeInterval = 2 // over this a slide is slow to draw
+    var widePageRatio = 2.3 // width to height, from which a page may hold speaker notes beside the slide
+    var whiteLevel: UInt8 = 250 // red, green and blue from here up count as white
 }
