@@ -1,5 +1,5 @@
-// `safety`, `pin`, `ladder`, `cover` and `reveal` show a window (WindowCommands.swift); the others never do.
-// No command sends an Apple Event or needs a permission.
+// `safety`, `pin`, `ladder`, `cover`, `reveal` and `capture` show a window (WindowCommands.swift); the
+// others never do. No command sends an Apple Event. Only `capture` needs a permission: Screen Recording.
 import CoreGraphics
 import Foundation
 import OutputWindowKit
@@ -25,7 +25,7 @@ func run(_ command: Command) throws -> Int32 {
         return listDisplays()
     case .selfCheck:
         return selfCheck()
-    case .safety, .pin, .ladder, .cover, .reveal:
+    case .safety, .pin, .ladder, .cover, .reveal, .capture:
         return try runWindowCommand(command)
     case .note(let row, let yes, let text, let judged, let space):
         let record: Record

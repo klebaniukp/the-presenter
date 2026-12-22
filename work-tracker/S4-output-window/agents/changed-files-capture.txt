@@ -1,0 +1,11 @@
+ .../Sources/OutputWindowKit/Arguments.swift        |  31 +-
+ .../Sources/OutputWindowKit/CaptureRules.swift     | 191 ++++++++
+ .../Sources/OutputWindowKit/CaptureRun.swift       | 121 +++++
+ .../Sources/OutputWindowKit/OutputSession.swift    |  13 +-
+ .../Sources/output-spike/CaptureStream.swift       | 254 ++++++++++
+ .../Sources/output-spike/OutputPanel.swift         |  60 ++-
+ .../Sources/output-spike/WindowCommands.swift      |  39 +-
+ .../output-window/Sources/output-spike/main.swift  |   6 +-
+ .../Tests/OutputWindowKitTests/CaptureTests.swift  | 533 +++++++++++++++++++++
+ .../RecordAndArgumentTests.swift                   |  18 +
+ 10 files changed, 1248 insertions(+), 18 deletions(-)
