@@ -29,7 +29,7 @@ enum Ending: Sendable {
 
 /// What the made-up devices do in the child besides the usual.
 enum Fault: Sendable {
-    case none, blockMain, blockTap, blockClose, trap, goAway
+    case none, blockMain, blockClose, trap, goAway
     case raise(Int32)
 }
 
@@ -100,8 +100,8 @@ let cases: [Case] = [
         name: "stuck-main", command: shared(.time), moment: .struck, fault: .blockMain, ending: .exit(1),
         within: 1.7...4, fired: .stuck, closesAll: false),
     Case(
-        name: "stuck-tap", command: swallowing(.time), moment: .struck, fault: .blockTap, ending: .exit(1),
-        within: 1.7...4, fired: .stuck, closesAll: false),
+        name: "stuck-tap", command: swallowing(.stuck), ending: .exit(1), within: 2.7...5, fired: .stuck,
+        closesAll: false),
     Case(
         name: "stuck-close", command: seized(.controlC), trigger: .type("\u{03}"), fault: .blockClose,
         ending: .exit(1), within: 1...2, fired: .stuck, closesAll: false),

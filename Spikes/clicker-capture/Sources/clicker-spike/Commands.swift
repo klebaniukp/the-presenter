@@ -1,3 +1,4 @@
+import ApplicationServices
 import ClickerKit
 import Foundation
 import IOKit.hid
@@ -65,9 +66,11 @@ func selfCheck() -> Int32 {
 /// Only checks; this never prompts.
 private func hasPermission() -> Bool { IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted }
 
-/// Accessibility, which a tap that can discard events needs. Only checks; this never prompts.
-private func hasAccessibility() -> Bool {
-    IOHIDCheckAccess(kIOHIDRequestTypePostEvent) == kIOHIDAccessTypeGranted
+/// What a tap that can discard events needs. No document says which check decides, so both must agree. Nil:
+/// allowed; otherwise the check that said no. Both only check, neither prompts.
+private func missingAccessibility() -> String? {
+    if IOHIDCheckAccess(kIOHIDRequestTypePostEvent) != kIOHIDAccessTypeGranted { return "the check for posting events" }
+    return AXIsProcessTrusted() ? nil : "the check for trusted processes"
 }
 
 func showAccess(ask: Bool) -> Int32 {
@@ -111,7 +114,7 @@ func runCapture(_ command: Command, runs: URL) throws -> Int32 {
         clearance = try preflight(
             command, asRoot: geteuid() == 0, profile: profile, records: try RunLog.read(directory: runs).records,
             mappingSet: { readMappingSet(vendor: profile?.vendor, product: profile?.product) },
-            permission: hasPermission, accessibility: hasAccessibility)
+            permission: hasPermission, accessibility: missingAccessibility)
     } catch let stop as Stop {
         printError(stop.message)
         return stop.code

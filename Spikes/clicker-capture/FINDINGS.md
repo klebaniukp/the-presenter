@@ -66,6 +66,9 @@ A route is usable if **all** its rows pass **for every clicker bought** (env `no
 
 `works with caveat` passes, and the caveat is repeated here; `look at the screen` and `not run` do not. If none fits: not decided, name the missing lines. A clicker that fails under every route goes on a "not supported" list. Lines with env `options` or `karabiner` do not change the route; they become advice.
 
+If route B fails only because of `heldLeaks` (a held Next reached other apps), it fails as built here: a rule for the system's repeats was not tried.
+
 ## Advice so far (reasoned, not tested)
 
+- For rows 4 and 10, use no Fn combination on the laptop: Fn+Down arrives as Page Down, but the laptop reports Down, so the tool cannot tell that it came from the laptop.
 - Never share one USB receiver between a clicker and a keyboard: the tool refuses to seize it.

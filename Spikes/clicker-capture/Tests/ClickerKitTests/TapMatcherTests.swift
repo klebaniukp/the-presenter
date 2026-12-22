@@ -182,6 +182,55 @@ func aLateReportIsWaitedForTwentyMilliseconds(delay: Double, passes: Bool) throw
     #expect(pauses.time <= 10 + TapWatcher.patience + 1e-9)
 }
 
+/// The wait counts from the event's own time: one that has waited its turn does not wait again.
+@Test(arguments: [(0.0, 0.020), (0.015, 0.005), (0.020, 0), (0.5, 0)])
+func anOldEventWaitsLess(age: Double, longest: Double) throws {
+    let pauses = Pauses()
+    pauses.during = { pauses.time += $0 }
+    let watcher = watching(try swallowing(), pauses)
+    pauses.time = 10 + age
+    #expect(watcher.passes(pageDownEvent()))
+    #expect(abs(pauses.time - (10 + age + longest)) < 1e-9)
+}
+
+@Test func theWaitsOfSeveralEventsDoNotAddUp() throws {
+    let pauses = Pauses()
+    pauses.during = { pauses.time += $0 }
+    let watcher = watching(try swallowing(), pauses)
+    for number in 0..<5 {
+        let time = 10 + Double(number) / 1000
+        pauses.time = max(pauses.time, time)
+        #expect(watcher.passes(pageDownEvent(at: time)))
+        #expect(pauses.time <= time + 0.020 + 1e-9)
+    }
+    // Late, but its report is there: still matched.
+    watcher.clicker(pageUp, .down, at: 9.9)
+    #expect(!watcher.passes(TapEvent(keyCode: 0x74, edge: .down, isRepeat: false, modifiers: [], at: 9.9)))
+}
+
+@Test func aHeldKeyLeaksOncePerHold() throws {
+    let watcher = watching(try swallowing())
+    watcher.clicker(pageDown, .down, at: 10)
+    #expect(!watcher.passes(pageDownEvent()))
+    for number in 1...4 { #expect(watcher.passes(pageDownEvent(isRepeat: true, at: 10 + Double(number) / 2))) }
+    watcher.clicker(pageDown, .up, at: 12.5)
+    #expect(watcher.passes(pageDownEvent(.up, at: 12.5)))
+    #expect(watcher.counts.heldLeaks == 1 && watcher.counts.repeats == 4)
+    #expect(watcher.counts.longestHold == 2.5)
+
+    // Held on the laptop only; and a tap that swallows nothing leaks nothing.
+    let laptopOnly = watching(try swallowing())
+    laptopOnly.keyboard(pageDown, .down, at: 10)
+    let listeningOnly = watching(.listening)
+    listeningOnly.clicker(pageDown, .down, at: 10)
+    for watcher in [laptopOnly, listeningOnly] {
+        #expect(watcher.passes(pageDownEvent()))
+        #expect(watcher.passes(pageDownEvent(isRepeat: true, at: 10.5)))
+        #expect(watcher.counts.heldLeaks == 0)
+    }
+    #expect(laptopOnly.counts.longestHold == 0)
+}
+
 @Test func aKeyOfTheLaptopAlonePasses() throws {
     let pauses = Pauses()
     pauses.during = { pauses.time += $0 }
@@ -228,7 +277,8 @@ func aLateReportIsWaitedForTwentyMilliseconds(delay: Double, passes: Bool) throw
 @Test func theRealWaitEnds() throws {
     let watcher = TapWatcher(try swallowing(), learned: mapping.keys)
     let start = ContinuousClock.now
-    #expect(watcher.passes(pageDownEvent()))
+    #expect(watcher.passes(pageDownEvent(at: Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9)))
+    #expect(ContinuousClock.now - start >= .milliseconds(15))
     #expect(ContinuousClock.now - start < .milliseconds(500))
 }
 
@@ -354,6 +404,27 @@ func theGuardIsAskedBeforeASwallowingTap(connected: [Interface], refusal: Refusa
     }
 }
 
+/// The thread that gets stuck is the one the exit is about, and the owner knows before.
+@Test func stuckBlocksTheThreadOfTheTap() throws {
+    let warning = "In a moment no keyboard will work for up to about 3 seconds. Do not type. The mouse works. "
+        + "The run ends by itself."
+    for (command, block, isWarned) in [
+        (tapping(swallow: true, exit: .stuck), "block tap", true), (tapping(swallow: true, exit: .time), nil, false),
+        (tapping(swallow: true), nil, false), (proving(.stuck), "block", false),
+        (provingSeized(.stuck), "block", false),
+    ] as [(Command, String?, Bool)] {
+        let world = World()
+        var saidBefore: [String] = []
+        world.whileCreating = { saidBefore = world.said }
+        _ = try tapped(command, world)
+        #expect(saidBefore.contains(warning) == isWarned && world.said.contains(warning) == isWarned)
+        world.advance(3.4)
+        #expect(world.events.filter { $0.hasPrefix("block") } == [block].compactMap(\.self))
+        #expect(world.count("_exit") == (block == nil ? 0 : 1))
+        if block != nil { #expect(world.records("0").last?.fired == .stuck) }
+    }
+}
+
 // MARK: The end of a tap
 
 private enum TapEnd: CaseIterable {
@@ -453,7 +524,7 @@ func aTapThatComesTooLateOrNotAtAllIsRemoved(fails: Bool) throws {
     #expect(
         numbers == [
             Record.clickerDownsKey: 6, Record.swallowedKey: 6, Record.letThroughKey: 6, Record.repeatsKey: 0,
-            Record.keyboardLearnedKey: 6,
+            Record.keyboardLearnedKey: 6, Record.heldLeaksKey: 0, Record.longestHoldMsKey: 0,
         ])
     #expect(world.records.map(\.row) == ["7", "10"])
     #expect(world.said.last?.hasPrefix("clicker-spike note 10 ") == true)
@@ -496,7 +567,103 @@ func rowTen(_ test: RowTenCase) throws {
     #expect(world.records("10").map(\.tool) == [test.result])
 }
 
+/// The laptop's report names another key than its event, as for Fn+Down.
+@Test(arguments: [(0.0, nil as Bool?), (-0.3, false)])
+func aLearnedKeyFromElsewhere(offset: Double, result: Bool?) throws {
+    let world = try tapped(tapping(swallow: true))
+    #expect(world.pressWithEvents(pageDown.usage, from: 1) == [false, false])
+    world.press(key(0x51), from: 100)
+    // Three tenths of a second after the press nothing speaks for the clicker. At its moment it may be the
+    // second event of one press.
+    world.advance(0.3)
+    let time = world.steady + offset
+    let watcher = try #require(world.watcher)
+    #expect(watcher.passes(TapEvent(keyCode: downCode, edge: .down, isRepeat: false, modifiers: [], at: time)))
+    world.advance(10.2)
+    let record = try #require(world.records("10").first)
+    #expect(record.numbers[Record.swallowedKey] == 1 && record.numbers[Record.clickerDownsKey] == 1)
+    #expect(record.numbers[Record.letThroughKey] == 1 && record.numbers[Record.keyboardLearnedKey] == 0)
+    #expect(record.tool == result)
+}
+
+private enum Extra: CaseIterable { case whileHeld, unlearnedChord, unlearnedChordReportedLate, unknownTime }
+
+/// What may be the clicker's own is never put down to another keyboard.
+@Test(arguments: Extra.allCases)
+private func anExtraEventOfTheClickerFailsRowTen(extra: Extra) throws {
+    let world = try tapped(tapping(swallow: true))
+    #expect(world.pressWithEvents(pageDown.usage, from: 1) == [false, false])
+    world.advance(0.5)
+    func leak(at time: Double?) {
+        #expect(world.watcher!.passes(
+            TapEvent(keyCode: downCode, edge: .down, isRepeat: false, modifiers: [], at: time)))
+    }
+    switch extra {
+    case .whileHeld:
+        world.send(pageDown.usage, 1, from: 1)
+        #expect(!world.event(pageDown.usage, .down))
+        world.advance(1)
+        leak(at: world.steady)
+        world.send(pageDown.usage, 0, from: 1)
+    case .unlearnedChord, .unlearnedChordReportedLate:
+        if extra == .unlearnedChordReportedLate { leak(at: world.steady) }
+        world.send(key(leftShift), 1, from: 1)
+        world.press(pageDown.usage, from: 1)
+        world.send(key(leftShift), 0, from: 1)
+        if extra == .unlearnedChord { leak(at: world.steady) }
+    case .unknownTime: leak(at: nil)
+    }
+    world.advance(10.2)
+    let record = try #require(world.records("10").first)
+    #expect(record.numbers[Record.swallowedKey] == record.numbers[Record.clickerDownsKey])
+    #expect(record.tool == false)
+}
+
+/// Fewer than the keyboard sent: a key of the owner was lost.
+@Test func aLostKeyOfTheKeyboardFailsRowTen() throws {
+    let world = try tapped(tapping(swallow: true))
+    world.pressWithEvents(pageDown.usage, from: 1)
+    world.press(pageDown.usage, from: 100)
+    world.advance(10.2)
+    #expect(world.records("10").map(\.tool) == [false])
+}
+
+@Test(arguments: [(true, false as Bool?, Verdict.no), (false, true, .works)])
+func holdingNextDecidesRowTen(leaks: Bool, result: Bool?, expected: Verdict) throws {
+    let world = try tapped(tapping(swallow: true))
+    world.pressWithEvents(pageDown.usage, from: 100)
+    world.advance(0.1)
+    world.send(pageDown.usage, 1, from: 1)
+    #expect(!world.event(pageDown.usage, .down))
+    world.advance(2.1)
+    if leaks {
+        let time = world.steady
+        #expect(world.watcher!.passes(
+            TapEvent(keyCode: downCode, edge: .down, isRepeat: true, modifiers: [], at: time)))
+    }
+    world.send(pageDown.usage, 0, from: 1)
+    #expect(world.event(pageDown.usage, .up) == leaks)
+    world.advance(10.2)
+    let record = try #require(world.records("10").first)
+    #expect(record.tool == result && record.note == (leaks ? "1 times a held key reached other apps" : ""))
+    let yes = try ownerNote(row: "10", run: nil, yes: true, pressed: nil, text: "", records: world.records)
+    #expect(verdict(row: "10", condition: record.condition, records: world.records + [yes]) == expected)
+}
+
 // MARK: The witness
+
+/// One event that no report of the clicker explains, such as the laptop's Fn+Down, proves no control run.
+@Test func aControlRunHasToSeeTheClicker() throws {
+    let blind = try tapped(listening)
+    for _ in 0..<10 { blind.press(pageDown.usage, from: 1) }
+    blind.advance(1)
+    blind.press(key(0x51), from: 100)
+    #expect(blind.event(pageDown.usage, .down))
+    blind.advance(60)
+    let numbers = try #require(blind.records("7").first?.numbers)
+    #expect(numbers[Record.keyboardLearnedKey] == 0 && numbers[Record.witnessAllKey] == 1)
+    #expect(numbers[Record.witnessKey] == nil)
+}
 
 @Test func theWitnessCountsWhatReachesTheOtherApps() throws {
     let world = try tapped(seizing)
@@ -572,7 +739,7 @@ func withoutAWitnessTheRunGoesOn(isMediaClicker: Bool) throws {
     #expect(count("SwallowPermit(try mayCapture(") == 1)
     // Never enabled again, and no event is made or sent.
     #expect(count("tapEnable(") == 1 && count("enable: false") == 1)
-    for part in ["CGEventTapCreate", "CGEventTapEnable", "CGRequest", "AXIsProcessTrusted", "tapPostEvent", ".post("] {
+    for part in ["CGEventTapCreate", "CGEventTapEnable", "CGRequest", "AXIsProcessTrustedWithOptions", "tapPostEvent", ".post("] {
         #expect(count(part) == 0)
     }
 }

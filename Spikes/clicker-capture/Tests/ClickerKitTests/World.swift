@@ -165,9 +165,9 @@ final class World: DeviceRegistry, DeviceOpener, SpikeClock, ExitSources, Record
                 // One tick is a millisecond.
                 timebase: (1_000_000, 1), say: { [self] in said.append($0) }, save: { [self] in saved = $0 },
                 mappingSet: { [self] in mapping },
-                block: { [self] in
-                    events.append("block")
-                    stuck.insert(.capture)
+                block: { [self] thread in
+                    events.append(thread == .capture ? "block" : "block \(thread)")
+                    stuck.insert(thread)
                 },
                 crash: { [self] in events.append("crash") }, done: { [self] in events.append("done \($0)") },
                 tap: hasTap ? self : nil))
@@ -238,7 +238,7 @@ func cleared(
 ) throws -> Clearance {
     try preflight(
         command, asRoot: asRoot, profile: stored, records: records, mappingSet: { mapping }, permission: { permission },
-        accessibility: { accessibility })
+        accessibility: { accessibility ? nil : "a made-up check" })
 }
 
 let seizing = Command.seize(alias: "C1", exit: nil, RunOptions())
