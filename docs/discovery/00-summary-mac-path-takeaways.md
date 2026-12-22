@@ -12,6 +12,11 @@
 7. **Preflight at ingest**: fonts, video codecs, dialogs, size → green/amber/red before the speaker walks on.
 8. **Windows** = possible later second target via platform-neutral core + OS adapters; **browser-only** rejected for the stage machine.
 
+## Findings that put a decision in question (from Phase 0 planning; not yet tested on a device)
+
+- **Decision 2, clicker seize (2026-12-22).** Exclusive seize of a HID device whose primary usage is keyboard or keypad needs a privileged (administrator/root) process; the Input Monitoring permission is not enough. Most clickers present themselves as keyboards. Sources, fetched 2026-12-22: Apple Technical Note TN2187, "As of Leopard, the kIOHIDOptionsTypeSeizeDevice option requires root privileges to be used with keyboard devices" (the note is no longer updated); Apple's published IOHIDFamily source (`IOHIDLibUserClient::open`, branch `main`), which returns `kIOReturnNotPrivileged` when the client is not privileged, the device is a keyboard and the seize option is set. In Apple developer forum thread 795686 a developer reports that the seize works from a root helper installed with `SMJobBless` and fails from an `SMAppService` daemon; an Apple engineer answers that `SMAppService` can replace `SMJobBless` and suspects a privacy (TCC) block; the thread is unresolved. Not tested on macOS 26.7 or on a real clicker. Consequence if confirmed: the app needs a privileged helper for the seize (one administrator password at setup), or another route: an event tap plus listening to the device, or per-device key mapping. Spike S1 compares the three (`work-tracker/S1-clicker-capture/spec.md`).
+- **Decision on the curtain (2026-12-22).** An Apple engineer states that macOS does not layer a regular app's windows above another app's full-screen Space; the recommended way is an accessory app with a non-activating panel at screen-saver level. If the engines' slideshows use a full-screen Space, the output window needs an accessory app or a helper process. Not tested. Spike S4 tests both (`work-tracker/S4-output-window/spec.md`).
+
 ## What the Mac path gives you
 - The only platform that runs both PowerPoint and Keynote natively, at 100% fidelity.
 - Keynote "starts on saved slide" bug solved by scripting (`start from slide 1`).
