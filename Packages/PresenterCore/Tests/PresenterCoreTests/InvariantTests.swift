@@ -152,6 +152,14 @@ private struct Stage {
             let wanted = new.preloadCandidate.map { PreloadSlot(itemID: $0.id, libraryPath: $0.libraryPath) }
             try require(new.preload == wanted, "the slot is not the candidate")
         }
+        let queued = new.show.queue.map(\.id)
+        if let anchor = new.queueAnchor { try require(queued.contains(anchor), "the anchor is not queued") }
+        if let deck = new.playback, deck.source == .item, queued.contains(deck.item.id) {
+            try require(new.queueAnchor == deck.item.id, "the anchor is not the deck on stage")
+        }
+        if case .transitioning(let was) = old.content, case .transitioning(let now) = new.content, was.to.id == now.to.id {
+            try require(was.to.position.slide == now.to.position.slide, "the requested slide changed during the start")
+        }
         try require(timers == needed, "running timers \(timers), needed \(needed)")
         try require(preload == new.preload, "preload held \(String(describing: preload)), slot differs")
         try require(cover == new.outputCover, "cover \(cover), state says \(new.outputCover)")
@@ -189,7 +197,10 @@ private struct Stage {
             try require(request.slide >= 1, "start at slide \(request.slide)")
             lastStarted = request.id.rawValue
             players.append(request.id)
-            if preload?.itemID == request.item.id { preload = nil }
+            if let held = preload, held.itemID == request.item.id {
+                try require(held.libraryPath == request.item.libraryPath, "start would use an outdated preload")
+                preload = nil
+            }
             startsInARow += 1
         case .send(let id, _): try require(players.contains(id), "send to \(id), which is not running")
         case .stop(let id):

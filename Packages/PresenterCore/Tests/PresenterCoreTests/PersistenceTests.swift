@@ -6,33 +6,36 @@ private let savedAt = Date(timeIntervalSince1970: 1_800_000_000.5)
 
 // MARK: - Restore
 
-/// What restoring a column must give. `deck` and `slide` describe `lastPresented`.
+/// What restoring a column must give. `deck` and `slide` describe `lastPresented`, and `interrupted` too unless
+/// `starting` names a deck that was only starting, at slide 1.
 struct RestoreCase: Sendable, CustomTestStringConvertible {
     let column: Column
     let anchor: Item?
     let deck: Item?
     let slide: Int
     let interrupted: Bool
+    let starting: Item?
     let token: UInt64
     var testDescription: String { "\(column)" }
 
-    init(_ column: Column, anchor: Item? = nil, deck: Item? = nil, slide: Int = 0, interrupted: Bool = false, token: UInt64) {
+    init(_ column: Column, anchor: Item? = nil, deck: Item? = nil, slide: Int = 0, interrupted: Bool = false,
+         starting: Item? = nil, token: UInt64) {
         self.column = column; self.anchor = anchor; self.deck = deck; self.slide = slide
-        self.interrupted = interrupted; self.token = token
+        self.interrupted = interrupted; self.starting = starting; self.token = token
     }
 
     static let all: [RestoreCase] = [
         .init(.N, token: 0),
         .init(.L, token: 1),
         .init(.S, token: 1),
-        .init(.T, anchor: .A, deck: .A, slide: 1, interrupted: true, token: 2),
+        .init(.T, starting: .A, token: 2), // nobody has seen a deck yet, so the queue has not moved
         .init(.TL, anchor: .A, deck: .A, slide: 4, token: 3), // the loop was starting: A had been left
         .init(.P, anchor: .A, deck: .A, slide: 4, interrupted: true, token: 2),
         .init(.E, anchor: .A, deck: .A, slide: 10, interrupted: true, token: 2),
         .init(.G, anchor: .A, deck: .A, slide: 10, interrupted: true, token: 3),
         .init(.X, anchor: .A, deck: .A, slide: 10, interrupted: true, token: 3),
         .init(.BP, anchor: .A, deck: .A, slide: 4, interrupted: true, token: 2),
-        .init(.BT, anchor: .A, deck: .A, slide: 1, interrupted: true, token: 2),
+        .init(.BT, starting: .A, token: 2),
         .init(.FP, anchor: .A, deck: .A, slide: 4, interrupted: true, token: 2),
         .init(.FX, anchor: .A, deck: .A, slide: 10, interrupted: true, token: 3),
     ]
@@ -43,6 +46,11 @@ struct RestoreCase: Sendable, CustomTestStringConvertible {
         state.lastPresented = deck.map { ResumePoint(item: $0, slide: slide) }
         state.lastToken = token
         return state
+    }
+
+    var expectedInterrupted: ResumePoint? {
+        if let starting { return ResumePoint(item: starting, slide: 1) }
+        return interrupted ? expected.lastPresented : nil
     }
 
     func restored() throws -> RestoredShow {
@@ -61,7 +69,7 @@ func restore(testCase: RestoreCase) throws {
 
     let restored = try testCase.restored()
     #expect(restored.state == testCase.expected)
-    #expect(restored.interrupted == (testCase.interrupted ? testCase.expected.lastPresented : nil))
+    #expect(restored.interrupted == testCase.expectedInterrupted)
     #expect(restored.state.content == .empty)
     #expect(restored.state.cover == .none)
     #expect(restored.state.phase == .black)
@@ -100,14 +108,66 @@ func afterRestore(testCase: RestoreCase) throws {
     let following: Item = testCase.anchor == nil ? .A : .B
     #expect(queued.effects.contains(.start(PlaybackRequest(id: next, item: following, mode: .primary, slide: 1, loops: false))))
 
-    guard let deck = testCase.deck else { return }
-    let resumed = state.step(.command(.returnTo(deck.id, slide: testCase.slide)))
-    let request = PlaybackRequest(id: next, item: deck, mode: .primary, slide: testCase.slide, loops: false)
+    guard let resume = testCase.expectedInterrupted ?? testCase.expected.lastPresented else { return }
+    let resumed = state.step(.command(.returnTo(resume.item.id, slide: resume.slide)))
+    let request = PlaybackRequest(id: next, item: resume.item, mode: .primary, slide: resume.slide, loops: false)
     #expect(resumed.effects.contains(.start(request)))
     expectOldEventsStale(resumed.state, upTo: testCase.token)
     let shown = resumed.state.started()
     #expect(shown.phase == .presenting)
-    #expect(shown.playback?.position.slide == testCase.slide)
+    #expect(shown.playback?.position.slide == resume.slide)
+}
+
+/// A crash while B starts: B is reported as interrupted, and A is still the deck the audience saw last.
+@Test func deckSeenBeforeTheOneStarting() throws {
+    var show = Show.fixture
+    show.queue = [.B, .C]
+    let saved = Column.P.state.after(.showEdited(show)).after(.command(.goNextInQueue))
+    let restored = try ShowSnapshot.decode(ShowSnapshot.encode(saved, savedAt: savedAt))
+    #expect(restored.interrupted == ResumePoint(item: .B, slide: 1))
+    #expect(restored.state.lastPresented == ResumePoint(item: .A, slide: 4))
+    let resumed = restored.state.after(.command(.goLoop)).after(.command(.returnTo(Item.A.id, slide: 4)))
+    #expect(resumed.playback?.item == .A)
+    #expect(resumed.playback?.position.slide == 4)
+}
+
+/// Next in queue after the restart starts the deck nobody saw; one that was seen and was recovering is behind us.
+@Test(arguments: [
+    ("the first deck", Column.T.state, nil, Item.A),
+    ("a later deck", Column.P.state.after(.command(.goNextInQueue)), Item.A.id, .B),
+    ("retrying in safe mode", Column.P.state.after(.command(.goNextInQueue)).failed(), Item.A.id, .B),
+    ("recovering a deck that was seen", Column.P.state.failed(), Item.A.id, .B),
+    ("the loop starting after a deck", Column.TL.state, Item.A.id, .B),
+] as [(String, ShowState, ItemID?, Item)])
+func queueAfterACrashDuringAStart(name: String, saved: ShowState, anchor: ItemID?, next: Item) throws {
+    let restored = try ShowSnapshot.decode(ShowSnapshot.encode(saved, savedAt: savedAt)).state
+    #expect(restored.queueAnchor == anchor, "\(name)")
+    let queued = restored.after(.command(.goLoop)).started().after(.command(.goNextInQueue))
+    #expect(queued.playback?.item == next, "\(name)")
+}
+
+/// The slide asked for is resumed, not one the player passed while it was starting.
+@Test func interruptedStartKeepsTheRequestedSlide() throws {
+    let saved = Column.L.state.after(.command(.returnTo(Item.A.id, slide: 7))).positionChanged(1)
+    let restored = try ShowSnapshot.decode(ShowSnapshot.encode(saved, savedAt: savedAt))
+    #expect(restored.interrupted == ResumePoint(item: .A, slide: 7))
+}
+
+@Test func restoredShowIsNormalised() throws {
+    var saved = ShowState(show: .fixture)
+    saved.show.queue = [.A, .B, .A]
+    saved.show.settings = ShowSettings(endGuardSeconds: 1e300, transitionTimeoutSeconds: 1e300)
+    let restored = try ShowSnapshot.decode(ShowSnapshot.encode(saved, savedAt: savedAt)).state.show
+    #expect(restored.queue == [.A, .B])
+    #expect(restored.settings == ShowSettings(endGuardSeconds: 60, transitionTimeoutSeconds: 300))
+}
+
+/// The largest token accepted still leaves room to count on.
+@Test func largestToken() throws {
+    var saved = Column.P.state
+    saved.lastToken = ShowSnapshot.maxToken
+    let restored = try ShowSnapshot.decode(ShowSnapshot.encode(saved, savedAt: savedAt)).state
+    #expect(restored.after(.command(.goLoop)).currentID == PlaybackID(ShowSnapshot.maxToken + 1))
 }
 
 @Test func returnToADeckThatWasRemovedBeforeTheCrash() throws {
@@ -171,14 +231,14 @@ private let transitioningGolden: GoldenFile = {
     let show = Show(settings: ShowSettings(endGuardSeconds: nil))
     var saved = ShowState(show: show)
     saved.content = .transitioning(Transition(from: .situational, to: Playback(
-        id: PlaybackID(2), source: .loop, item: walkIn, mode: .primary, position: Position(slide: 1))))
+        id: PlaybackID(2), source: .loop, item: walkIn, mode: .primary, position: Position(slide: 1)), anchorBefore: opening.id))
     saved.cover = .frozen
     saved.lastToken = 2
 
     var restored = ShowState(show: show)
     restored.lastToken = 2
     return GoldenFile(testDescription: "a loop starting", json: #"""
-        {"savedAt":1800000000.5,"state":{"content":{"transitioning":{"_0":{"from":"situational","to":{"hasEnded":false,"id":{"rawValue":2},"item":{"id":"00000000-0000-0000-0000-000000000001","kind":"video","libraryPath":"items\/walk-in","preflight":{"issues":[],"status":"unchecked"},"source":{"originalPath":"media\/walk-in.mp4"},"title":"Walk-in"},"mode":"primary","position":{"isAtEnd":false,"slide":1},"source":"loop"}}}},"cover":"frozen","lastToken":2,"show":{"isSituationalArmed":false,"queue":[],"settings":{"defaultEndPolicy":"nextInQueue","transitionTimeoutSeconds":10}}},"version":1}
+        {"savedAt":1800000000.5,"state":{"content":{"transitioning":{"_0":{"anchorBefore":"00000000-0000-0000-0000-000000000003","from":"situational","to":{"hasEnded":false,"id":{"rawValue":2},"item":{"id":"00000000-0000-0000-0000-000000000001","kind":"video","libraryPath":"items\/walk-in","preflight":{"issues":[],"status":"unchecked"},"source":{"originalPath":"media\/walk-in.mp4"},"title":"Walk-in"},"mode":"primary","position":{"isAtEnd":false,"slide":1},"source":"loop"}}}},"cover":"frozen","lastToken":2,"show":{"isSituationalArmed":false,"queue":[],"settings":{"defaultEndPolicy":"nextInQueue","transitionTimeoutSeconds":10}}},"version":1}
         """#, saved: saved, restored: RestoredShow(state: restored, interrupted: nil))
 }()
 
@@ -201,6 +261,7 @@ private let storedCaseNames: [(stored: [String], expected: [String])] = [
     ([Cover.none, .black, .frozen].map(\.rawValue), ["none", "black", "frozen"]),
     ([ShowPhase.loop, .situational, .presenting, .transitioning, .black, .frozen].map(\.rawValue),
      ["loop", "situational", "presenting", "transitioning", "black", "frozen"]),
+    (PDFNotesPlacement.allCases.map(\.rawValue), ["right", "left", "top", "bottom"]),
 ]
 
 @Test(arguments: storedCaseNames)
@@ -210,6 +271,15 @@ func storedNames(stored: [String], expected: [String]) {
 
 @Test func emptyContentIsStoredByName() throws {
     #expect(String(decoding: try JSONEncoder().encode(Content.empty), as: UTF8.self) == #"{"empty":{}}"#)
+}
+
+@Test(arguments: PDFNotesPlacement.allCases)
+func pdfNotesRoundTrips(placement: PDFNotesPlacement) throws {
+    var item = closing
+    item.pdfNotes = placement
+    let data = try ShowSnapshot.encode(ShowState(show: Show(queue: [item])), savedAt: savedAt)
+    #expect(String(decoding: data, as: UTF8.self).contains(#""pdfNotes":"\#(placement.rawValue)""#))
+    #expect(try ShowSnapshot.decode(data).state.show.queue == [item])
 }
 
 // MARK: - Unreadable data
@@ -243,6 +313,9 @@ struct ErrorCase: Sendable, CustomTestStringConvertible {
     ErrorCase("version as text", replacing: #""version":1}"#, with: #""version":"1"}"#),
     ErrorCase("no savedAt", replacing: #""savedAt":1800000000.5,"#, with: ""),
     ErrorCase("no lastToken", replacing: #""lastToken":7,"#, with: ""),
+    ErrorCase("largest lastToken there is", replacing: #""lastToken":7"#, with: #""lastToken":18446744073709551615"#),
+    ErrorCase("one below it", replacing: #""lastToken":7"#, with: #""lastToken":18446744073709551614"#),
+    ErrorCase("lastToken just above the bound", replacing: #""lastToken":7"#, with: #""lastToken":\#(ShowSnapshot.maxToken + 1)"#),
     ErrorCase("no queue", replacing: #""queue":"#, with: #""other":"#),
     ErrorCase("no title", replacing: #""title":"#, with: #""name":"#),
     ErrorCase("no hasEnded", replacing: #""hasEnded":true,"#, with: ""),
@@ -293,13 +366,23 @@ private func withTemporaryDirectory(_ body: (URL) throws -> Void) throws {
     try body(directory)
 }
 
+/// Loads a file that cannot be read and returns where it went: beside it, under a name of its own.
+private func movedAside(_ store: ShowStateStore, now: Date, _ error: ShowSnapshotError) throws -> URL {
+    guard case .unreadable(error, movedTo: let url?) = store.load(now: now) else {
+        throw CocoaError(.fileReadUnknown)
+    }
+    #expect(url.deletingLastPathComponent().path == store.fileURL.deletingLastPathComponent().path)
+    #expect(url.lastPathComponent.hasPrefix("show.json.unreadable-\(Int(now.timeIntervalSince1970))-"))
+    return url
+}
+
 private func names(in directory: URL) throws -> [String] {
     try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
 }
 
 enum StoreCase: String, CaseIterable, Sendable {
     case nothingSaved, saveAndLoad, secondSaveReplaces, replacesWholeFile, corruptFileMovedAside, newerFileMovedAside,
-         unreadableBytes, directoryAtPath, asideNameTaken, unwritableFolder, missingFolder
+         unreadableBytes, directoryAtPath, twoInOneSecond, impossibleToken, unwritableFolder, missingFolder
 }
 
 @Test(arguments: StoreCase.allCases)
@@ -308,7 +391,6 @@ func store(testCase: StoreCase) throws {
         let file = directory.appending(path: "show.json")
         let store = ShowStateStore(fileURL: file)
         let now = Date(timeIntervalSince1970: 1_800_000_100.9)
-        let aside = directory.appending(path: "show.json.unreadable-1800000100")
         let restoredP = try ShowSnapshot.decode(ShowSnapshot.encode(Column.P.state, savedAt: savedAt))
         let junk = Data("{".utf8)
 
@@ -341,7 +423,7 @@ func store(testCase: StoreCase) throws {
 
         case .corruptFileMovedAside:
             try junk.write(to: file)
-            #expect(store.load(now: now) == .unreadable(.corrupt, movedTo: aside))
+            let aside = try movedAside(store, now: now, .corrupt)
             #expect(try names(in: directory) == [aside.lastPathComponent])
             #expect(try Data(contentsOf: aside) == junk)
             #expect(store.load(now: now) == .nothingSaved)
@@ -351,30 +433,40 @@ func store(testCase: StoreCase) throws {
         case .newerFileMovedAside:
             let newer = Data(#"{"version":2}"#.utf8)
             try newer.write(to: file)
-            #expect(store.load(now: now) == .unreadable(.newerVersion(2), movedTo: aside))
+            let aside = try movedAside(store, now: now, .newerVersion(2))
             #expect(try Data(contentsOf: aside) == newer)
             #expect(store.load(now: now) == .nothingSaved)
 
         case .unreadableBytes:
             try store.save(Column.P.state, at: savedAt)
             try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
-            #expect(store.load(now: now) == .unreadable(.corrupt, movedTo: aside))
+            let aside = try movedAside(store, now: now, .corrupt)
             #expect(try names(in: directory) == [aside.lastPathComponent])
 
         case .directoryAtPath:
             try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
             #expect(throws: (any Error).self) { try store.save(Column.P.state, at: savedAt) }
-            #expect(store.load(now: now) == .unreadable(.corrupt, movedTo: aside))
+            _ = try movedAside(store, now: now, .corrupt)
             #expect(store.load(now: now) == .nothingSaved)
 
-        case .asideNameTaken:
-            // A file set aside earlier is never written over.
+        case .twoInOneSecond:
+            // Both files are kept, and a save after them touches neither.
             let earlier = Data("earlier".utf8)
-            try earlier.write(to: aside)
+            try earlier.write(to: file)
+            let first = try movedAside(store, now: now, .corrupt)
             try junk.write(to: file)
-            #expect(store.load(now: now) == .unreadable(.corrupt, movedTo: nil))
-            #expect(try Data(contentsOf: aside) == earlier)
-            #expect(try Data(contentsOf: file) == junk)
+            let second = try movedAside(store, now: now, .corrupt)
+            try store.save(Column.P.state, at: savedAt)
+            #expect(try Data(contentsOf: first) == earlier)
+            #expect(try Data(contentsOf: second) == junk)
+
+        case .impossibleToken:
+            // Restored, it would end the app at the next start, and again after every relaunch.
+            var saved = Column.P.state
+            saved.lastToken = .max
+            try store.save(saved, at: savedAt)
+            _ = try movedAside(store, now: now, .corrupt)
+            #expect(store.load(now: now) == .nothingSaved)
 
         case .unwritableFolder:
             try junk.write(to: file)

@@ -15,14 +15,16 @@ public struct ShowStateStore: Sendable {
         try ShowSnapshot.encode(state, savedAt: date).write(to: fileURL, options: .atomic)
     }
 
-    /// Never throws: an unreadable file is moved aside, so the next save cannot destroy it.
+    /// Call it before any `save`, and let it return first: it may move aside a file saved while it runs.
+    /// Never throws. An unreadable file is moved aside under a name of its own, out of the way of the next save.
+    /// If the move fails, `movedTo` is nil, the file is still at `fileURL`, and the next save replaces it.
     public func load(now: Date) -> ShowLoadResult {
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return .nothingSaved }
         do throws(ShowSnapshotError) {
             guard let data = try? Data(contentsOf: fileURL) else { throw .corrupt }
             return .restored(try ShowSnapshot.decode(data))
         } catch {
-            let aside = fileURL.appendingPathExtension("unreadable-\(Int(now.timeIntervalSince1970))")
+            let aside = fileURL.appendingPathExtension("unreadable-\(Int(now.timeIntervalSince1970))-\(UUID().uuidString)")
             let moved = (try? FileManager.default.moveItem(at: fileURL, to: aside)) != nil
             return .unreadable(error, movedTo: moved ? aside : nil)
         }
