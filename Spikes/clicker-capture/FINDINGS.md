@@ -2,7 +2,7 @@
 
 Nothing has been observed yet: no device has been opened, seized or tapped, and no permission has been requested. Every row is `not run` until the live run (run sheet in [the spec](../../work-tracker/S1-clicker-capture/spec.md)).
 
-Only the logic is built so far, with `--help`, `table` and `note`.
+Built so far: everything but `tap` and the witness of row 4. Run so far: only `--help`, `table`, `list` and `self-check`, which open nothing.
 
 ```
 swift build --package-path Spikes/clicker-capture

@@ -38,6 +38,10 @@ public struct Record: Codable, Equatable, Sendable {
     public static let witnessAllKey = "witnessAll"
     /// Learned keys sent by the proven keyboard. More than 0: the witness counts mean nothing (row 4).
     public static let keyboardLearnedKey = "keyboardLearned"
+    /// Key downs of the proven keyboard in the run (row 5). Only the count is kept.
+    public static let keyboardDownsKey = "keyboardDowns"
+    /// 1: the clicker left the registry during the run (row 8).
+    public static let deviceLeftKey = "deviceLeft"
     /// 1: the record an exit run writes before it opens the clicker (row 0).
     public static let startedKey = "started"
     /// 1: our client or tap was found when the run began (row 0).
@@ -102,9 +106,35 @@ private func systemError() -> POSIXError {
     POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
 }
 
+/// With a trailing slash, a link would be followed despite O_NOFOLLOW.
+private func withoutTrailingSlash(_ directory: URL) -> String {
+    var path = directory.path(percentEncoded: false)
+    while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+    return path
+}
+
+/// The content of a regular file directly in `directory`, neither of them a symbolic link: `seize` reads
+/// as root what the user can write. At most one byte beyond `maximum` is read.
+public func readSafely(_ name: String, in directory: URL, maximum: Int) throws -> Data {
+    let folder = open(withoutTrailingSlash(directory), O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+    guard folder >= 0 else { throw systemError() }
+    defer { close(folder) }
+    // O_NONBLOCK: opening a pipe would wait for a writer.
+    let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+    guard file >= 0 else { throw systemError() }
+    let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+    var status = stat()
+    guard fstat(file, &status) == 0 else { throw systemError() }
+    guard status.st_mode & S_IFMT == S_IFREG else { throw POSIXError(.EFTYPE) }
+    return try handle.read(upToCount: maximum + 1) ?? Data()
+}
+
 /// Appends one JSON line per record. Each line is written at once, so a run that is
 /// interrupted keeps everything recorded before.
 public final class RunLog: Sendable {
+    /// The largest log that is read.
+    private static let maximumBytes = 64 * 1024 * 1024
+
     public let id: String
     private let handle: FileHandle
     private let lock = NSLock()
@@ -119,9 +149,7 @@ public final class RunLog: Sendable {
         formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
         id = "\(formatter.string(from: Date()))-\(ProcessInfo.processInfo.processIdentifier)-\(command)"
 
-        // With a trailing slash, a link would be followed despite O_NOFOLLOW.
-        var path = directory.path(percentEncoded: false)
-        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+        let path = withoutTrailingSlash(directory)
         let made = mkdir(path, 0o755) == 0
         guard made || errno == EEXIST else { throw systemError() }
         let folder = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
@@ -147,7 +175,8 @@ public final class RunLog: Sendable {
     }
 
     /// All records of all runs in `directory`, oldest run first. A line cut off by an interrupted run
-    /// is counted, not fatal. A missing directory means no runs.
+    /// is counted, not fatal. A missing directory means no runs. `seize` reads this as root, so a file
+    /// that `readSafely` refuses is fatal: it could hold the failed run that locks.
     public static func read(directory: URL) throws -> (records: [Record], unreadableLines: Int) {
         guard FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)) else { return ([], 0) }
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
@@ -158,7 +187,9 @@ public final class RunLog: Sendable {
         var records: [Record] = []
         var unreadableLines = 0
         for file in files {
-            for line in try Data(contentsOf: file).split(separator: UInt8(ascii: "\n")) {
+            let content = try readSafely(file.lastPathComponent, in: directory, maximum: maximumBytes)
+            guard content.count <= maximumBytes else { throw POSIXError(.EFBIG) }
+            for line in content.split(separator: UInt8(ascii: "\n")) {
                 if let record = try? decoder.decode(Record.self, from: line) {
                     records.append(record)
                 } else {

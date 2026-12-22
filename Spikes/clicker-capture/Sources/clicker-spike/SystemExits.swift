@@ -1,0 +1,97 @@
+import ClickerKit
+import Foundation
+
+struct SystemClock: SpikeClock {
+    private let origin = ContinuousClock.now
+    private let awakeOrigin = SuspendingClock.now
+
+    var wall: Double { Date().timeIntervalSince1970 }
+    /// `ContinuousClock` runs on while the Mac sleeps, `SuspendingClock` does not.
+    var steady: Double { seconds(origin.duration(to: .now)) }
+    var awake: Double { seconds(awakeOrigin.duration(to: .now)) }
+
+    private func seconds(_ duration: Duration) -> Double {
+        let (seconds, attoseconds) = duration.components
+        return Double(seconds) + Double(attoseconds) * 1e-18
+    }
+}
+
+/// The real exits. Unchecked: `sources` is only touched under `lock`.
+final class SystemExits: ExitSources, @unchecked Sendable {
+    /// Every device is opened, read and closed here. Inactive until the session exists.
+    let capture = DispatchQueue(label: "clicker-spike.capture", qos: .userInteractive, attributes: .initiallyInactive)
+    private let lock = NSLock()
+    /// Kept alive until the process ends.
+    private var sources: [any DispatchSourceProtocol] = []
+
+    /// The first thing `main` does. The Swift runtime installs its crash handlers once, when it is
+    /// loaded, so they do not come back after this.
+    static func endCrashesAtOnce() {
+        for number in SignalRules.endAtOnce { signal(number, SIG_DFL) }
+    }
+
+    func watchSignals(_ action: @escaping @Sendable (Int32) -> Void) {
+        Self.endCrashesAtOnce()
+        for number in SignalRules.ignored { signal(number, SIG_IGN) }
+        let queue = DispatchQueue(label: "clicker-spike.signals", qos: .userInteractive)
+        for number in SignalRules.handled {
+            let source = DispatchSource.makeSignalSource(signal: number, queue: queue)
+            source.setEventHandler { action(number) }
+            source.resume()
+            keep(source)
+            // Only now: the default action ends the process, which is a safe way out until here.
+            signal(number, SIG_IGN)
+        }
+    }
+
+    func startTimer(_ tick: @escaping @Sendable () -> Void) {
+        let queue = DispatchQueue(label: "clicker-spike.watchdog", qos: .userInteractive)
+        repeating(every: .milliseconds(100), on: queue, tick)
+    }
+
+    func startBeats(of thread: Watched, _ beat: @escaping @Sendable () -> Void) {
+        repeating(every: .milliseconds(250), on: thread == .main ? .main : capture, beat)
+    }
+
+    func onCapture(after seconds: Double, _ action: @escaping @Sendable () -> Void) {
+        if seconds > 0 {
+            capture.asyncAfter(deadline: .now() + seconds, execute: action)
+        } else {
+            capture.async(execute: action)
+        }
+    }
+
+    func exitProcess() { _exit(1) }
+
+    func repeating(
+        every interval: DispatchTimeInterval, on queue: DispatchQueue, _ action: @escaping @Sendable () -> Void
+    ) {
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
+        timer.schedule(deadline: .now(), repeating: interval, leeway: .milliseconds(10))
+        timer.setEventHandler(handler: action)
+        timer.resume()
+        keep(timer)
+    }
+
+    func keep(_ source: any DispatchSourceProtocol) { lock.withLock { sources.append(source) } }
+
+    /// The signals whose handling is not what `SignalRules` says, read back from the system after
+    /// `watchSignals`. Takes the crash signals over first, as Swift's crash reporter does in a terminal.
+    static func signalsNotAsRuled() -> [Int32] {
+        for number in SignalRules.endAtOnce { signal(number) { _ in _exit(1) } }
+        let exits = SystemExits()
+        // An inactive queue must not be released.
+        exits.capture.activate()
+        exits.watchSignals { _ in _exit(1) }
+        func handler(_ number: Int32) -> Int? {
+            var now = sigaction()
+            guard sigaction(number, nil, &now) == 0 else { return nil }
+            return unsafeBitCast(now.__sigaction_u.__sa_handler, to: Int.self)
+        }
+        let (standard, ignore) = (0, 1)
+        return withExtendedLifetime(exits) {
+            SignalRules.endAtOnce.filter { handler($0) != standard }
+                + (SignalRules.ignored + SignalRules.handled).filter { handler($0) != ignore }
+        }
+    }
+}
