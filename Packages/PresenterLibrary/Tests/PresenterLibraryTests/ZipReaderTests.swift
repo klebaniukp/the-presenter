@@ -531,3 +531,16 @@ struct ZipReaderTests {
         }
     }
 }
+
+/// The name that the caller chooses is one component by its bytes.
+@Test(arguments: ["a/\u{301}b", "a\u{600}/b", "../\u{301}x", "..", "a/b"])
+func extractTakesOnlyOneComponent(name: String) throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let archive = folder.appendingPathComponent("test.zip")
+    try TestZip([TestZip.Entry("a", Data("content".utf8))]).data.write(to: archive)
+    let reader = try ZipReader(archive)
+    let entry = try #require(reader.entries.first)
+    #expect(throws: ZipError.notWritable) { try reader.extract(entry, to: name, in: folder, limit: 100) }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["test.zip"])
+}

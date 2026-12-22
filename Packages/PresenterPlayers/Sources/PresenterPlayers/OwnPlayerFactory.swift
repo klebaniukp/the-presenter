@@ -36,8 +36,10 @@ import PresenterCore
     /// The file or folder at `path`, links followed. Refused, as a missing file, if the path is absolute, has "..",
     /// or leads out of the library through a link. A file that is not there is let through: its player reports it.
     private func inLibrary(_ path: String) throws(PlayerError) -> URL {
-        let components = path.split(separator: "/").map(String.init)
-        guard !path.hasPrefix("/"), !components.contains("..") else { throw refusal() }
+        // By bytes: to `String.split` a "prepend" character and the "/" after it are one `Character` and no "/".
+        let slash = UInt8(ascii: "/")
+        let components = path.utf8.split(separator: slash).map { String(decoding: $0, as: UTF8.self) }
+        guard path.utf8.first != slash, !components.contains("..") else { throw refusal() }
         let root = libraryRoot.resolvingSymlinksInPath()
         var file = root
         // One step at a time: resolving the whole path leaves a link alone when what comes after it is missing.
