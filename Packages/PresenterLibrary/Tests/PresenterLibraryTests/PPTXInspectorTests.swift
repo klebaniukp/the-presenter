@@ -38,18 +38,6 @@ private func isNear(_ rect: CGRect?, _ x: Double, _ y: Double, _ width: Double, 
     return pairs.allSatisfy { abs($0.0 - $0.1) < 1e-9 }
 }
 
-/// SplitMix64: the same numbers for the same seed.
-private struct SeededNumbers: RandomNumberGenerator {
-    var state: UInt64
-    mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var number = state
-        number = (number ^ (number >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        number = (number ^ (number >> 27)) &* 0x94D0_49BB_1331_11EB
-        return number ^ (number >> 31)
-    }
-}
-
 /// A deck that goes through every part of the inspector: the mutations start from it.
 private func richDeck() -> Deck {
     let group = Deck.group(Deck.video(), offset: (100, 100), size: (400, 400), childOffset: (0, 0),
