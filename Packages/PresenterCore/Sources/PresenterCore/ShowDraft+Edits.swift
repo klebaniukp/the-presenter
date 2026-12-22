@@ -5,18 +5,25 @@ extension ShowDraft {
         let new = newShow.normalized()
         state.show = new
         let kept = Set(new.queue.map(\.id))
-        if let anchor = state.queueAnchor, !kept.contains(anchor) {
-            // The anchor was removed: step back to the nearest earlier item that is still queued.
-            let before = old.queue.prefix { $0.id != anchor }
-            state.queueAnchor = before.last { kept.contains($0.id) }?.id
+        /// A removed anchor steps back to the nearest earlier item that is still queued.
+        func surviving(_ anchor: ItemID?) -> ItemID? {
+            guard let anchor, !kept.contains(anchor) else { return anchor }
+            return old.queue.prefix { $0.id != anchor }.last { kept.contains($0.id) }?.id
         }
+        state.queueAnchor = surviving(state.queueAnchor)
         let items = new.queue + [new.loop, new.situational].compactMap { $0 }
         switch state.content {
         case .empty: break
         case .showing(let playback):
             state.content = .showing(playback.refreshed(from: items))
-        case .transitioning(let transition):
-            state.content = .transitioning(Transition(from: transition.from, to: transition.to.refreshed(from: items)))
+        case .transitioning(var transition):
+            transition.to = transition.to.refreshed(from: items)
+            transition.anchorBefore = surviving(transition.anchorBefore)
+            state.content = .transitioning(transition)
+        }
+        // The deck on stage may have been removed and put back: the queue goes on after it, not with it.
+        if let playback = state.playback, playback.source == .item, kept.contains(playback.item.id) {
+            state.queueAnchor = playback.item.id
         }
     }
 }
