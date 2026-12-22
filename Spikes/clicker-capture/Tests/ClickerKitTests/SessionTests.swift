@@ -354,6 +354,32 @@ func aStartThatCannotBeLoggedOpensNothing(command: Command) throws {
     #expect(exitRunState(world.records) == .notMeasured)
 }
 
+/// An exit under seize proves nothing if the clicker was not seized when it fired.
+@Test(arguments: [
+    (Exit.time, true, ExitRunState.noAnswer), (.time, false, .notMeasured), (.controlC, false, .notMeasured),
+    (.stuck, false, .notMeasured),
+])
+func anExitWithoutTheSeizeIsNotMeasured(exit: Exit, isHeld: Bool, state: ExitRunState) throws {
+    let world = try seize(World(), provingSeized(exit))
+    if !isHeld { world.connect([laptop]) }
+    if exit == .controlC { world.signal?(SIGINT) } else { world.advance(10.2) }
+    #expect(world.openNow.isEmpty && world.count("block") == 0)
+    #expect(exitRunState(world.records) == state)
+    guard !isHeld else { return }
+    let check = try #require(
+        exitCheck(run: world.id, records: world.records, processStart: { _ in nil }, clientsLeft: { _ in 0 }))
+    let note = try ownerNote(row: "0", run: nil, yes: true, pressed: nil, text: "", records: world.records)
+    #expect(exitRunState(world.records + [check, note]) == .notMeasured)
+    #expect(check.note.contains("the clicker was not seized when the exit fired"))
+}
+
+@Test func aRemovalThatWasNotReportedYetCountsToo() throws {
+    let world = try seize(World(), provingSeized(.controlC))
+    world.openOptionsOf[1] = nil
+    world.signal?(SIGINT)
+    #expect(exitRunState(world.records) == .notMeasured)
+}
+
 // MARK: Interfaces that differ only in their keys
 
 @Test func theDescriptorTellsWhichKeyboardInterfaceIsSeized() throws {
@@ -472,6 +498,88 @@ func theGuardDecidesOnReturn(connected: [Interface], result: Bool?) throws {
     #expect(world.count("done 1") == 1)
 }
 
+/// It came back and was not seized: the clearest failure of row 9. What was measured before is kept.
+@Test func givingUpOnTheSeizeIsAResult() throws {
+    let world = try seize()
+    for _ in 0..<12 { world.press(pageDown.usage, from: 1) }
+    world.press(key(0x04), from: 100)
+    world.connect([laptop])
+    world.failures = [7: Array(repeating: .exclusiveAccess, count: 9)]
+    world.connect([laptop, interface(7)])
+    world.advance(3)
+    #expect(world.records.map(\.row) == ["3", "4", "5", "6", "7", "9"])
+    #expect(world.records("9").first?.tool == false)
+    #expect(world.records("9").first?.note.contains("exclusive access") == true)
+    #expect(world.records("4").first?.tool == true && world.records("5").first?.tool == true)
+    #expect(world.records("6").first?.numbers == [Record.pressesKey: 12])
+    #expect(world.count("done 1") == 1)
+}
+
+struct ReturnCase: Sendable, CustomTestStringConvertible {
+    let testDescription: String
+    /// What the registry shows, each for ten seconds. Then the clicker is whole again, or it stays as it is.
+    let steps: [[Interface]]
+    var returns = true
+    let result: Bool?
+}
+
+/// Row 9 counts from the arrival, never the time away.
+@Test(arguments: [
+    ReturnCase(testDescription: "gone at once", steps: [[laptop]], result: true),
+    ReturnCase(testDescription: "gone in two steps", steps: [[laptop, consumerPart], [laptop]], result: true),
+    ReturnCase(testDescription: "one interface stays", steps: [[laptop, consumerPart]], result: true),
+    ReturnCase(
+        testDescription: "one stays, held by another program",
+        steps: [[laptop, consumerInterface(heldByOther: true)]], result: true),
+    ReturnCase(
+        testDescription: "refused, then gone",
+        steps: [[laptop], [laptop, interface(7, heldByOther: true), consumerInterface(8)], [laptop]], result: true),
+    ReturnCase(
+        testDescription: "refused, then one of two gone",
+        steps: [
+            [laptop], [laptop, interface(7, heldByOther: true), consumerInterface(8)], [laptop, consumerInterface(8)],
+        ], result: true),
+    ReturnCase(
+        testDescription: "refused, then gone for good",
+        steps: [[laptop], [laptop, interface(7, heldByOther: true), consumerInterface(8)], [laptop]], returns: false,
+        result: nil),
+    ReturnCase(
+        testDescription: "one stays, held by another program, for good",
+        steps: [[laptop, consumerInterface(heldByOther: true)]], returns: false, result: nil),
+])
+func theReconnectTimeLeavesOutTheTimeAway(_ test: ReturnCase) throws {
+    let world = World()
+    world.connected = [laptop, clicker, consumerPart]
+    _ = try seize(world, profile: twoParts)
+    for step in test.steps {
+        world.connect(step)
+        world.advance(10)
+    }
+    if test.returns {
+        // Its two interfaces come one after the other.
+        let second = test.steps.last?.first { $0.primary == consumerPrimary }?.registryID ?? 22
+        world.connect([laptop, interface(21)])
+        world.advance(0.3)
+        world.connect([laptop, interface(21), consumerInterface(second)])
+        #expect(world.openNow == [21, second, 100])
+    }
+    world.advance(60)
+    #expect(world.records("9").map(\.tool) == [test.result])
+    let ms = world.records("9").first?.numbers[Record.reacquireMsKey]
+    if test.returns { #expect(try #require(ms) < 301) } else { #expect(ms == nil) }
+}
+
+/// The time a refused clicker is there does count.
+@Test func theTimeBeforeTheGuardAgreesCounts() throws {
+    let world = try seize()
+    world.connect([laptop])
+    world.connect([laptop, interface(7, heldByOther: true)])
+    world.advance(5)
+    world.connect([laptop, interface(7)])
+    world.advance(60)
+    #expect(try #require(world.records("9").first?.numbers[Record.reacquireMsKey]) > 4900)
+}
+
 @Test func theOtherInterfaceIsClosedAndWaitedFor() throws {
     let world = World()
     world.connected = [laptop, clicker, consumerPart]
@@ -533,6 +641,64 @@ func theGuardDecidesOnReturn(connected: [Interface], result: Bool?) throws {
     #expect(world.records("7").first?.numbers[Record.pressesKey] == 6)
     #expect(world.records("8").first?.numbers == [Record.pressesKey: 5, Record.deviceLeftKey: 1])
     #expect(world.exclusiveOpens.isEmpty)
+}
+
+private func returning(failures: Int) throws -> World {
+    let world = World()
+    world.start(try cleared(.listen(alias: "C1", mapped: false, RunOptions(seconds: 120))))
+    world.prove()
+    world.connect([laptop])
+    world.advance(5)
+    world.failures = [7: Array(repeating: .exclusiveAccess, count: failures)]
+    world.connect([laptop, interface(7)])
+    return world
+}
+
+@Test func aFailedReopenIsReportedAndTriedAgain() throws {
+    let world = try returning(failures: 2)
+    #expect(world.said.last?.hasPrefix("The clicker is back but cannot be opened: exclusive access") == true)
+    #expect(world.openNow == [100])
+    world.advance(0.5)
+    #expect(world.openNow == [7, 100])
+    #expect(world.said.last == "The clicker is back.")
+    #expect(world.exclusiveOpens.isEmpty)
+}
+
+/// Without a tool result the row stays `not run`, whatever the owner answers.
+@Test(arguments: [(0, 0, true as Bool?), (0, 5, true), (2, 0, nil), (2, 5, nil), (9, 0, nil)])
+func aFailedReopenNeverReadsAsLostPresses(failures: Int, presses: Int, result: Bool?) throws {
+    let world = try returning(failures: failures)
+    world.advance(2)
+    for _ in 0..<presses { world.press(pageDown.usage, from: 7) }
+    world.advance(120)
+    let record = try #require(world.records("8").first)
+    #expect(world.records("8").count == 1 && record.tool == result)
+    #expect(record.numbers[Record.pressesKey] == Double(presses))
+    // The fifth failure ends the run.
+    #expect(world.count(failures == 9 ? "done 1" : "done 0") == 1)
+    let no = try ownerNote(row: "8", run: nil, yes: false, pressed: 5, text: "", records: world.records)
+    let expected: Verdict = result == nil ? .notRun : .no
+    #expect(verdict(row: "8", condition: record.condition, records: world.records + [no]) == expected)
+}
+
+@Test func aClickerThatIsRefusedOnReturnIsNotMeasured() throws {
+    let world = World()
+    world.start(try cleared(listening))
+    world.prove()
+    world.connect([laptop])
+    world.connect([laptop, interface(7), interface(8, location: 2)])
+    #expect(world.said.last == "The clicker is back but not opened: ambiguous")
+    world.advance(60.2)
+    #expect(world.records("8").map(\.tool) == [nil])
+}
+
+@Test func aClickerThatStaysAwayIsNotMeasured() throws {
+    let world = World()
+    world.start(try cleared(listening))
+    world.prove()
+    world.connect([laptop])
+    world.advance(60.2)
+    #expect(world.records("8").map(\.tool) == [nil])
 }
 
 @Test func aControlRunWithoutAPauseHasNoRowEight() throws {

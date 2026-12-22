@@ -21,6 +21,28 @@ private func clicker(_ id: UInt64) -> Interface {
     interface(id, vendor: 2, transport: "USB", builtIn: false, descriptor: "clicker")
 }
 
+/// Creates no tap: it only notes what it was asked for. Its thread is the real one.
+private final class MadeUpTap: EventTapping {
+    let exits: SystemExits
+    let workspace: Workspace
+
+    init(_ exits: SystemExits, _ workspace: Workspace) {
+        self.exits = exits
+        self.workspace = workspace
+    }
+
+    func create(
+        _ request: TapRequest, _ watcher: TapWatcher, disabled: @escaping @Sendable (String) -> Void
+    ) -> Bool {
+        guard exits.tapLoop != nil else { return false }
+        workspace.note("tap \(tapOption(request, listening: "listening", discarding: "discarding"))")
+        return true
+    }
+
+    func remove() { workspace.note("tap off") }
+    func isListed() -> Bool { true }
+}
+
 /// Unchecked: everything is touched on the capture queue only.
 private final class MadeUpDevices: LiveDevices, DeviceRegistry, @unchecked Sendable {
     let test: Case
@@ -160,13 +182,15 @@ func runChild(_ test: Case, _ workspace: Workspace) throws -> Never {
         senders: [InterfaceShape(of: clicker(1))])
     let clearance = try preflight(
         test.command, asRoot: false, profile: profile, records: provenRecords(), mappingSet: { false },
-        permission: { true })
+        permission: { true }, accessibility: { nil })
     let devices = MadeUpDevices(test, workspace, crashReporter: crashReporter)
     runSession(
         clearance, registry: devices,
         devices: { queue in
             devices.queue = queue
             return devices
-        }, log: try RunLog(directory: workspace.folder.appending(path: "runs"), command: "harness"),
+        },
+        tap: { MadeUpTap($0, workspace) },
+        log: try RunLog(directory: workspace.folder.appending(path: "runs"), command: "harness"),
         folder: workspace.folder, mappingSet: { false })
 }

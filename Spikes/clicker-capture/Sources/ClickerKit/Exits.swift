@@ -70,8 +70,8 @@ public protocol SpikeClock: Sendable {
     var awake: Double { get }
 }
 
-/// The threads that must not get stuck while a device is open.
-public enum Watched: String, CaseIterable, Sendable { case main, capture }
+/// The threads that must not get stuck while a device is open. `tap` only in a run with an event tap.
+public enum Watched: String, CaseIterable, Sendable { case main, capture, tap }
 
 /// The parts of the system the exits are made of.
 public protocol ExitSources: Sendable {
@@ -120,8 +120,8 @@ public final class ExitGuard: @unchecked Sendable {
     private var state: State
 
     private init(
-        clock: any SpikeClock, sources: any ExitSources, logStuck: @escaping @Sendable () -> Void,
-        release: @escaping @Sendable () -> Void
+        clock: any SpikeClock, sources: any ExitSources, watched: [Watched],
+        logStuck: @escaping @Sendable () -> Void, release: @escaping @Sendable () -> Void
     ) {
         self.clock = clock
         self.sources = sources
@@ -130,21 +130,22 @@ public final class ExitGuard: @unchecked Sendable {
         let now = clock.awake
         state = State(
             limit: .standard, started: (clock.wall, clock.steady),
-            beats: Dictionary(uniqueKeysWithValues: Watched.allCases.map { ($0, now) }))
+            beats: Dictionary(uniqueKeysWithValues: watched.map { ($0, now) }))
     }
 
     /// Installs every exit. The standard limit starts now and covers what comes before the run itself.
-    /// `release` runs on the capture queue.
+    /// `release` runs on the capture queue. `hasTap`: the tap thread is watched too.
     static func armed(
-        clock: any SpikeClock, sources: any ExitSources, logStuck: @escaping @Sendable () -> Void,
-        release: @escaping @Sendable () -> Void
+        clock: any SpikeClock, sources: any ExitSources, hasTap: Bool = false,
+        logStuck: @escaping @Sendable () -> Void, release: @escaping @Sendable () -> Void
     ) -> ExitGuard {
-        let exits = ExitGuard(clock: clock, sources: sources, logStuck: logStuck, release: release)
+        let watched: [Watched] = hasTap ? [.main, .capture, .tap] : [.main, .capture]
+        let exits = ExitGuard(clock: clock, sources: sources, watched: watched, logStuck: logStuck, release: release)
         sources.watchSignals { signal in
             if let cause = EndCause(signal: signal) { exits.request(cause) }
         }
         sources.startTimer { exits.tick() }
-        for thread in Watched.allCases { sources.startBeats(of: thread) { exits.beat(thread) } }
+        for thread in watched { sources.startBeats(of: thread) { exits.beat(thread) } }
         return exits
     }
 

@@ -191,6 +191,20 @@ private func judge(_ test: Case, _ seen: Sighting, took: Double?) -> [String] {
     }
     if opens != expectedOpens { problems.append("opened \(opens), expected \(expectedOpens)") }
 
+    // The tap: created once, after the clicker is open, and removed before any device is closed.
+    let running = seen.entries.map(\.text).drop { $0 != "running" }
+    let taps = seen.entries.map(\.text).filter { $0.hasPrefix("tap ") }
+    if case .tap = test.command {
+        let expected = ["tap discarding"] + (test.closesAll ? ["tap off"] : [])
+        if taps != expected { problems.append("tap: \(taps), expected \(expected)") }
+        if !running.contains("tap discarding") { problems.append("the tap was there before the clicker was open") }
+        if test.closesAll, running.first(where: { $0 == "tap off" || $0.hasPrefix("close") }) != "tap off" {
+            problems.append("a device was closed before the tap was removed")
+        }
+    } else if !taps.isEmpty {
+        problems.append("a tap in a run without one")
+    }
+
     if !test.typed.isEmpty, seen.number(after: "left") != 0 { problems.append("typed text was left for the shell") }
     if case .learn = test.command {
         if !seen.output.contains("Hold Next") || !seen.profileStored { problems.append("skip did not move on") }
