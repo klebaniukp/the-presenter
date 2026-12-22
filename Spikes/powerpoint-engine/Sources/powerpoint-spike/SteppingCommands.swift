@@ -13,7 +13,8 @@ extension Session {
         var sent = 0
         var unchanged = 0
         var failure: AEFailure?
-        var focus: [FocusChange] = []
+        var failedPressSeen = false
+        var focus: [(focus: FocusChange, effect: Bool)] = []
         var lastSentAt: ContinuousClock.Instant?
 
         for press in 1...count {
@@ -21,7 +22,16 @@ extension Session {
                 let left = lastSentAt + every - ContinuousClock.now
                 if left > .zero { Thread.sleep(forTimeInterval: left.seconds) }
             }
-            let before = last
+            // Read again after the pause: the show may have moved on since it was last looked at.
+            var before = first
+            if press > 1 {
+                before = try showState()
+                last = before
+                if before.isOver {
+                    print("the show ended")
+                    break
+                }
+            }
             var now = before
             let done = try focused { () throws(CommandError) -> (measured: Measured, lag: Duration?) in
                 let measured = try measure(event, row: RowID.stepping)
@@ -33,9 +43,10 @@ extension Session {
             }
             sent = press
             lastSentAt = done.value.measured.sentAt
-            focus.append(done.focus)
+            focus.append((done.focus, done.value.lag != nil))
             last = now
             failure = done.value.measured.sample.failure
+            failedPressSeen = failure != nil && done.value.lag != nil
 
             let reply = failure.map(describe) ?? milliseconds(done.value.measured.sample.reply)
             var line = "press \(press): reply \(reply), slide \(text(before.slide)) -> \(text(now.slide)), "
@@ -69,8 +80,8 @@ extension Session {
             verdict(RowID.stepping, command, .ask, "\(summary): check the builds on screen")
             return
         }
-        let note = "\(summary); press \(sent): \(describe(failure))"
-        verdict(RowID.stepping, command, failure.kind == .timeout ? .caveat : .no, note)
+        let note = "\(summary); press \(sent): \(brief(failure))"
+        verdict(RowID.stepping, command, stepVerdict(failure, effectSeen: failedPressSeen), note)
         throw .failed(note)
     }
 
@@ -91,9 +102,10 @@ extension Session {
             Thread.sleep(forTimeInterval: environment.effectTimeout.seconds)
             return try showState()
         }
-        recordFocus("burst", [done.focus])
-
         let after = done.value
+        let moved = after.changed(from: first)
+        recordFocus("burst", [(done.focus, moved)])
+
         let summary = "\(count) asked, \(replied) replied, slide \(text(first.slide)) -> \(text(after.slide)), "
             + "position \(text(first.position)) -> \(text(after.position))"
         print(summary)
@@ -101,9 +113,10 @@ extension Session {
             verdict(RowID.stepping, "burst", .ask, "\(summary): compare with the builds of those slides")
             return
         }
-        let note = "\(summary); \(describe(failure))"
-        print("not repeated; stopped")
-        verdict(RowID.stepping, "burst", failure.kind == .timeout ? .caveat : .no, note)
+        let note = "\(summary); \(brief(failure))"
+        print("not repeated; stopped: \(describe(failure))")
+        // A change can only be the failed press's own when nothing before it was answered.
+        verdict(RowID.stepping, "burst", stepVerdict(failure, effectSeen: replied == 0 && moved), note)
         throw .failed(note)
     }
 
@@ -119,16 +132,25 @@ extension Session {
             ("go to slide on the slide show view", PPT.goToSlide(target, in: PPT.showView)),
             ("go to slide on the document window view", PPT.goToSlide(target, in: PPT.documentView)),
         ]
-        var focus: [FocusChange] = []
+        var focus: [(focus: FocusChange, effect: Bool)] = []
         var worked: Int?
+        var unclear: String?
         for (index, (label, event)) in candidates.enumerated() {
             let done = try focused { () throws(CommandError) -> (measured: Measured, lag: Duration?) in
                 let measured = try measure(event, row: RowID.goto)
                 return (measured, lag(since: measured.sentAt) { try int(PPT.slideIndex) == target })
             }
-            focus.append(done.focus)
-            let reply = done.value.measured.sample.failure.map(describe)
-                ?? milliseconds(done.value.measured.sample.reply)
+            focus.append((done.focus, done.value.lag != nil))
+            let failure = done.value.measured.sample.failure
+            let reply = failure.map(describe) ?? milliseconds(done.value.measured.sample.reply)
+            // An event that failed is credited with nothing. After a timeout the app may still carry it
+            // out, so another way would take the credit for it.
+            if let failure, failure.kind == .timeout || done.value.lag != nil {
+                let seen = done.value.lag == nil ? "not seen" : "reached all the same"
+                print("\(label): reply \(reply), slide \(target) \(seen); no other way tried")
+                unclear = "\(label): \(brief(failure)), slide \(target) \(seen)"
+                break
+            }
             guard let effect = done.value.lag else {
                 print("\(label): reply \(reply), did not reach slide \(target)")
                 continue
@@ -139,6 +161,10 @@ extension Session {
             break
         }
         recordFocus("goto", focus)
+        if let unclear {
+            verdict(RowID.goto, "goto", .ask, unclear)
+            throw .failed(unclear)
+        }
 
         switch worked {
         case 0: verdict(RowID.goto, "goto", .works, "\(candidates[0].0) worked")
@@ -155,18 +181,24 @@ extension Session {
             let measured = try measure(PPT.exitSlideShow, row: RowID.stop)
             return (measured, lag(since: measured.sentAt) { try int(PPT.countShowWindows) == 0 })
         }
-        recordFocus("stop", [done.focus])
+        recordFocus("stop", [(done.focus, done.value.lag != nil)])
         let failure = done.value.measured.sample.failure
         print("reply: \(failure.map(describe) ?? milliseconds(done.value.measured.sample.reply))")
         guard let effect = done.value.lag else {
             print("the slide show window is still there")
-            verdict(RowID.stop, "stop", .no, failure.map(describe) ?? "the show window stayed")
+            verdict(RowID.stop, "stop", .no, failure.map(brief) ?? "the show window stayed")
             throw .failed("the show did not stop")
         }
         print("show window gone after \(milliseconds(effect))")
         verdict(
             RowID.stop, "stop", failure == nil ? .works : .caveat,
-            failure.map { "window gone, but \(describe($0))" } ?? "show window gone", effectLag: effect)
+            failure.map { "window gone, but \(brief($0))" } ?? "show window gone", effectLag: effect)
+    }
+
+    /// A timeout with nothing seen to happen says nothing either way.
+    private func stepVerdict(_ failure: AEFailure, effectSeen: Bool) -> Verdict {
+        guard failure.kind == .timeout else { return .no }
+        return effectSeen ? .caveat : .ask
     }
 
     static var endTestPresses: Int { 30 }
@@ -181,12 +213,18 @@ extension Session {
         let atLast = lag(since: jump.sentAt) { try int(PPT.slideIndex) == total }
         print("go to last slide (\(total)): \(atLast.map(milliseconds) ?? "not confirmed")")
         if let failure = jump.sample.failure, atLast == nil, failure.kind == .timeout {
-            verdict(RowID.endOfShow, "end-test", .caveat, "go to last slide: \(describe(failure))")
-            throw .failed("go to last slide: \(describe(failure)); not repeated")
+            verdict(RowID.endOfShow, "end-test", .ask, "go to last slide: \(brief(failure))")
+            print("not repeated")
+            throw .event("go to last slide", failure)
         }
 
-        var focus: [FocusChange] = []
+        var focus: [(focus: FocusChange, effect: Bool)] = []
         var seen = try showState()
+        guard seen.state != "done" else {
+            throw .failed(
+                "the show already reads done before the first press, so an end seen now would prove "
+                    + "nothing; run stop, start and end-test again")
+        }
         for press in 1...Self.endTestPresses {
             var stateDone: Duration?
             var windowClosed: Duration?
@@ -211,7 +249,7 @@ extension Session {
                 }
                 return measured
             }
-            focus.append(done.focus)
+            focus.append((done.focus, now.changed(from: seen) || (now.windows == nil && !gone.isEmpty)))
             seen = now
             let failure = done.value.sample.failure
             print(
@@ -235,8 +273,8 @@ extension Session {
             }
             if let failure {
                 try endFailed(
-                    failure.kind == .timeout ? .caveat : .no,
-                    "press \(press): \(describe(failure)); not repeated", focus: focus)
+                    failure.kind == .timeout ? .ask : .no,
+                    "press \(press): \(brief(failure)); not repeated", focus: focus)
             }
         }
         try endFailed(.no, "not ended: gave up after \(Self.endTestPresses) presses", focus: focus)
@@ -253,13 +291,15 @@ extension Session {
                 ]))
     }
 
-    private func ended(_ how: String, _ lag: Duration, focus: [FocusChange]) {
+    private func ended(_ how: String, _ lag: Duration, focus: [(focus: FocusChange, effect: Bool)]) {
         print("ended \(how)")
         recordFocus("end-test", focus)
         verdict(RowID.endOfShow, "end-test", .works, "ended \(how)", effectLag: lag)
     }
 
-    private func endFailed(_ result: Verdict, _ note: String, focus: [FocusChange]) throws(CommandError) {
+    private func endFailed(
+        _ result: Verdict, _ note: String, focus: [(focus: FocusChange, effect: Bool)]
+    ) throws(CommandError) {
         recordFocus("end-test", focus)
         verdict(RowID.endOfShow, "end-test", result, note)
         throw .failed(note)
@@ -278,8 +318,8 @@ extension Session {
         guard slide >= 1, slide <= total else { throw .failed("there is no slide \(slide); the deck has \(total)") }
 
         func failed(_ event: AppleEvent, _ failure: AEFailure) -> CommandError {
-            verdict(RowID.notes, "notes", .no, "\(event.name): \(describe(failure))")
-            return .failed("\(event.name): \(describe(failure))")
+            verdict(RowID.notes, "notes", .no, "\(event.name): \(brief(failure))")
+            return .event(event.name, failure)
         }
 
         let countEvent = PPT.countPlaceHolders(slide: slide)
