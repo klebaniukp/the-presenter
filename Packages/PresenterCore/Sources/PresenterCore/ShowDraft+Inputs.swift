@@ -17,8 +17,7 @@ extension ShowDraft {
         } else if playback.hasEnded {
             begin(.item, playback.item, slide: playback.position.slide, mode: playback.mode)
         } else {
-            disarmEndGuard()
-            effects.append(.send(playback.id, .previous))
+            move(playback.id, .previous)
         }
     }
 

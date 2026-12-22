@@ -6,6 +6,11 @@ private final class RecordingHandler: ShowEffectHandler {
     var states: [ShowState] = []
     /// Set to answer every `start` with a failure, as a broken player would.
     weak var failing: ShowController?
+    /// Set to record the controller's own state next to the one each effect came with.
+    weak var watched: ShowController?
+    var watchedStates: [ShowState] = []
+    /// Sent, all from inside the first `start`.
+    var answers: [ShowEvent] = []
     private var depth = 0
     private(set) var deepest = 0
 
@@ -15,7 +20,13 @@ private final class RecordingHandler: ShowEffectHandler {
         defer { depth -= 1 }
         effects.append(effect)
         states.append(state)
-        if case .start(let request) = effect { failing?.send(.player(request.id, .failed(reason: "boom"))) }
+        if let watched { watchedStates.append(watched.state) }
+        if case .start(let request) = effect {
+            failing?.send(.player(request.id, .failed(reason: "boom")))
+            let events = answers
+            answers = []
+            for event in events { watched?.send(event) }
+        }
     }
 }
 
@@ -23,6 +34,7 @@ private final class RecordingHandler: ShowEffectHandler {
     let handler = RecordingHandler()
     var expected = ShowState(show: .fixture)
     let controller = ShowController(state: expected, handler: handler)
+    handler.watched = controller
     let events: [ShowEvent] = [
         .command(.goItem(Item.A.id)), .player(PlaybackID(1), .started(Position(slide: 1, count: 10))), .input(.black),
     ]
@@ -31,11 +43,30 @@ private final class RecordingHandler: ShowEffectHandler {
         expected = step.state
         handler.effects = []
         handler.states = []
+        handler.watchedStates = []
         controller.send(event)
         #expect(controller.state == expected, "\(event)")
         #expect(handler.effects == step.effects, "\(event)")
         #expect(handler.states == Array(repeating: step.state, count: step.effects.count), "\(event)")
+        #expect(handler.watchedStates == handler.states, "\(event)")
     }
+}
+
+@Test func pendingEventsInTheOrderSent() {
+    let handler = RecordingHandler()
+    let controller = ShowController(state: ShowState(show: .fixture), handler: handler)
+    let go = ShowEvent.command(.goItem(Item.A.id))
+    handler.watched = controller
+    handler.answers = [
+        .player(PlaybackID(1), .started(Position(slide: 1, count: 10))),
+        .player(PlaybackID(1), .positionChanged(Position(slide: 2, count: 10))),
+        .input(.black),
+    ]
+    let sent = [go] + handler.answers
+    controller.send(go)
+    #expect(handler.effects.compactMap { if case .log(let entry) = $0 { entry.event } else { nil } } == sent)
+    #expect(handler.watchedStates == handler.states)
+    #expect(controller.state == sent.reduce(ShowState(show: .fixture)) { $0.after($1) })
 }
 
 @Test func reentrantSend() {
