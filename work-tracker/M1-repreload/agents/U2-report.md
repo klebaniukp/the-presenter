@@ -75,3 +75,41 @@ The golden files pass with their text unchanged.
 - That an older build reads a file containing `loaded` (the spec reasons that it does).
 - A real curtain: a restart sends `showCurtain(.asSeen)` while the curtain is up (already listed for M2).
 - Real files or engines: the coordinator tests use fake players.
+
+## Review fix
+
+2026-12-22, on top of 9db302c, not committed. Finding: Minor 1 in `review-core.md`.
+
+`ShowDraft+EndOfDeck.swift`, `playerEnded`: whether the deck is a video now comes from `playback.loaded?.kind`, else from the item. New test `EndOfDeckTests.kindEditedOnStage`, two rows with exact effects: a deck edited into a video still opens the end guard; a video edited into a deck still goes on to the next item.
+
+### Reads of player inputs in the reducer and coordinator
+
+Found by searching `Show*.swift` and `PlayerCoordinator.swift` for `kind`, `libraryPath`, `pdfNotes`, `safeMode`, `directory`, `slideCount`, `mode`, `playerInputs` and every `.item`.
+
+| Read | About | Result |
+|---|---|---|
+| `EndOfDeck`, `playerEnded`: `item.kind` | The running player | **Changed** to `loaded` |
+| `Transitions`, `recover`: `failed.item.safeMode != nil`, then `begin(failed.item, .safeMode)` | The next start, which uses the new assets | Left; the spec asks for it |
+| `Transitions`, `begin`: `item.safeMode?.slideCount`, `item.playerInputs` (`loaded`, held preload) | The start being made | Left |
+| `Inputs`, Previous on an ended deck: `begin(playback.item)` | The next start | Left; the spec asks for it |
+| `Commands`, `resolve` and `go`: `playback.item` for a removed item | The next start | Left |
+| `Edits`, restart of an unseen start: `transition.to.item` | The next start | Left |
+| `playback.mode`, `failed.mode`, `transition.to.mode` (`recover`, Previous, `go`, the restart) | The running player | Left; `mode` belongs to the playback, is constant, and no edit reaches it |
+| `ShowState`, `isOutdated`: `item.playerInputs` | Compares both on purpose | Left |
+| `Preload`, `updatePreload`: `libraryPath`, `playerInputs` | The waiting item | Left |
+| `PlayerCoordinator`, `takePreloaded`: `held.item` | The copy the held player was made from | Left |
+
+Reads that describe the item, not the player, and stay: `endPolicy(for: playback.item)` (`reachEnd`, `playerEnded`, `confirmEnd`: an edited policy applies at once), `item.id` (anchor, commands, notices), and the item copies in `lastPresented` and in a restored `interrupted` (used for a later start). Nothing in the reducer reads `title`.
+
+**What remains:** a player in safe mode has no kind in `loaded`, so there the edited item's kind still decides, as before. A video playing in safe mode and edited into a deck would get the end guard, and the reverse. Closing it needs the kind stored with the playback; not done, as it is beyond the fix asked for.
+
+### Checks
+
+| Check | Result |
+|---|---|
+| `swift build --build-tests`, empty build folder | exit 0, 0 warnings, "Build complete! (7,61 secs)" |
+| `swift test` PresenterCore, three times | exit 0 each, "Test run with 128 tests in 0 suites passed" (127 before) |
+| Coverage | `ShowDraft+EndOfDeck.swift` 100 % of lines; total 99.84 % |
+| Mutation: the old line put back | exit 1, both rows of `kindEditedOnStage` fail and nothing else; restored, same SHA-256 |
+
+`PresenterPlayers` was not run again.
