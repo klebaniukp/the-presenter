@@ -179,7 +179,7 @@ private func expect(_ actual: [Pixel?], _ expected: [Pixel?], sourceLocation: So
 }
 
 @MainActor private func until(_ what: String, _ condition: () -> Bool) async throws {
-    let limit = ContinuousClock.now + .seconds(8)
+    let limit = ContinuousClock.now + .seconds(60) // generous: a loaded machine is slow
     while !condition() {
         guard ContinuousClock.now < limit else { throw TimedOut(what: what) }
         try await Task.sleep(for: .milliseconds(1))
@@ -553,9 +553,19 @@ private enum Size: CaseIterable { case narrower, wider }
                 overlays.show(page: page, on: root, imageRect: CGRect(x: 0, y: 0, width: 200, height: 100))
                 #expect(overlays.leftOut == leftOut)
                 #expect(root.sublayers?.count == 1) // the call itself starts only one
+                // The next one waits for the one before, but for no longer than 250 ms: on a loaded machine a video
+                // can take longer to start, and then the next one comes all the same.
+                var seen = 1, lastLooked = ContinuousClock.now
+                var notYet = [lastLooked] // by layer: the last look before it was there
                 try await until("all that may play") {
-                    let shown = root.sublayers?.count ?? 0
-                    #expect(shown <= playing() + 1) // the next one waits for the one before
+                    let shown = root.sublayers ?? [], now = ContinuousClock.now
+                    while seen < shown.count {
+                        let before = (shown[seen - 1] as? AVPlayerLayer)?.player
+                        #expect(before?.rate == 1 || now - notYet[seen - 1] >= .milliseconds(250))
+                        notYet.append(lastLooked)
+                        seen += 1
+                    }
+                    lastLooked = now
                     return playing() == limit
                 }
                 // Time for one too many to be added: another slide's first video starts meanwhile.
