@@ -25,8 +25,27 @@ enum Column: String, CaseIterable, Sendable {
 }
 
 extension ShowState {
-    /// The one way tests run the reducer, so later effects can be filtered in one place.
-    func step(_ event: ShowEvent) -> ShowStep { ShowReducer.reduce(self, event) }
+    /// The reducer's full answer. Only the preload tests need it.
+    func fullStep(_ event: ShowEvent) -> ShowStep { ShowReducer.reduce(self, event) }
+
+    /// `fullStep` without the preload effects, which `PreloadTests` checks. The state is the real one.
+    func step(_ event: ShowEvent) -> ShowStep {
+        let full = fullStep(event)
+        let effects = full.effects.filter {
+            switch $0 {
+            case .preload, .cancelPreload: false
+            default: true
+            }
+        }
+        return ShowStep(state: full.state, effects: effects, outcome: full.outcome)
+    }
+
+    /// For comparing whole states where the preload slot is not the point; `PreloadTests` checks it.
+    var ignoringPreload: ShowState {
+        var copy = self
+        copy.preload = nil
+        return copy
+    }
 
     func after(_ event: ShowEvent) -> ShowState { step(event).state }
 
