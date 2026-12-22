@@ -213,6 +213,55 @@ private enum Size: CaseIterable { case narrower, wider }
 @MainActor @Suite(.serialized, .timeLimit(.minutes(1))) struct SafeModeTests {
     // MARK: Manifest
 
+    /// Version 1 as it is on disk, keys sorted. Changing this text changes the format.
+    private static let versionOneJSON = #"{"slides":[{"image":"0001.jpg","notes":"say hello","overlays":[{"height":0.5,"loops":true,"video":"clip.mov","width":0.25,"x":0.125,"y":0.75},{"height":1,"video":"clip.mov","width":1,"x":0,"y":0}]},{"image":"0002.jpg"}],"version":1}"#
+
+    private static let versionOne = SafeModeManifest(slides: [
+        .init(image: "0001.jpg", notes: "say hello", overlays: [
+            .init(video: "clip.mov", x: 0.125, y: 0.75, width: 0.25, height: 0.5, loops: true),
+            .init(video: "clip.mov", x: 0, y: 0, width: 1, height: 1),
+        ]),
+        .init(image: "0002.jpg"),
+    ])
+
+    private static func encoded(_ manifest: SafeModeManifest) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try encoder.encode(manifest)
+    }
+
+    @Test func versionOneJSONIsReadAndWrittenAsItWas() throws {
+        let decoded = try JSONDecoder().decode(SafeModeManifest.self, from: Data(Self.versionOneJSON.utf8))
+        #expect(decoded == Self.versionOne)
+        #expect(String(decoding: try Self.encoded(Self.versionOne), as: UTF8.self) == Self.versionOneJSON)
+    }
+
+    @Test func anEncodedManifestDecodesToTheSameValue() throws {
+        let decoded = try JSONDecoder().decode(SafeModeManifest.self, from: try Self.encoded(Self.versionOne))
+        #expect(decoded == Self.versionOne)
+    }
+
+    @Test func anEncodedManifestIsReadBackAndPlayed() async throws {
+        try await withFixture { fixture in
+            try fixture.image("a.png", .red)
+            try fixture.image("b.png", .green)
+            try await fixture.clip("media/clip.mov")
+            let manifest = SafeModeManifest(slides: [
+                .init(image: "b.png", notes: "say hello"),
+                .init(image: "a.png", overlays: [.init(video: "media/clip.mov", x: 0.1, y: 0.2, width: 0.5, height: 0.4,
+                                                       loops: true)]),
+            ])
+            try Self.encoded(manifest).write(to: fixture.deck.appendingPathComponent(SafeModeManifest.fileName))
+            #expect(SafeModeManifest.read(in: fixture.deck) == manifest)
+            let opened = try await Opened(fixture.deck)
+            #expect(opened.count == 2)
+            expect(await opened.colours(), [.green, .red])
+            #expect(await opened.source.notes(for: 1) == "say hello")
+            #expect(opened.overlays.keys.sorted() == [2])
+            #expect(opened.overlays[2]?.map(\.loops) == [true])
+        }
+    }
+
     @Test func withoutAManifestTheSlidesAreTheImagesInFolderOrder() async throws {
         try await withFixture { fixture in
             try fixture.image("10.png", .blue)
