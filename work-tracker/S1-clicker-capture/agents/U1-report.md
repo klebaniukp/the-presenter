@@ -153,3 +153,53 @@ Test cases: `wrongArgumentsAreRefused` 53, `twoPartRow` 49, `refused` 36, `condi
 ## Not verified
 
 As in round 1. Also: that a real clicker describes its interfaces identically after a reconnect.
+
+# Round 3: C17 to C19, U1 parts (2026-12-22)
+
+On `spike/s1-clicker`, on top of the committed rounds 1 and 2. Nothing committed; no device opened, seized or tapped; no `sudo`. Only `--help` and `table` of the tool were run. This answers round 2's "a run nobody noted". `spec.md` is modified by the planner, not by me.
+
+## Done, by tag
+
+| Tag | In `Spikes/clicker-capture/Sources/ClickerKit/` |
+|---|---|
+| C17 | `Record.startedKey`; `ExitRunState` and `exitRunState` in `ExitResult.swift`; `locked` asks for the latest started run of each line, and for `shared` lines of every clicker, transport and env where one was started; the table adds "unlocks nothing" |
+| C18 | `runStarts` and `lastStarted` in `Verdict.swift`, used by `Evidence` (so table, verdict and lock) and `ownerNote`; a run's time is that of its first record that is not a note |
+| C19 | `locked` returns `[Lock]`; new `lockMessage(_:alias:)` |
+| C20 | No change |
+
+All of C17 to C19 that the spec gives U1 is implemented as written.
+
+## Checks
+
+| Check | Result |
+|---|---|
+| `swift build` (clean) | exit 0, 0 warnings |
+| `swift test`, twice | exit 0 both: 92 tests passed |
+| `--help` | exit 0 |
+| `table` | exit 0, 34 result lines, all `not run`, equal to the results table in FINDINGS.md (`diff`; FINDINGS.md unchanged) |
+| Mutation i: an older pass unlocks while a newer run has no end | exit 1 (`aNewerRunThatHasNotPassedLocks`, `theSharedLineOfAnotherClickerLocksToo`, `aLateNoteDoesNotMakeAnOldRunTheLatest`) |
+| Mutation ii: latest by note time | exit 1 (`theLatestRunIsTheOneThatStartedLast`, `aNoteWithoutARunGoesToTheRunThatStartedLast`, `anOlderPassStaysButUnlocksNothing`, `aLateNoteDoesNotMakeAnOldRunTheLatest`) |
+| Mutation iii: a `noAnswer` latest run unlocks | exit 1 (`aNewerRunThatHasNotPassedLocks`, `halfAnAnswerIsNoPass`, `theSharedLineOfAnotherClickerLocksToo`) |
+| After the mutations | files byte-identical (SHA-256), 92 tests pass |
+| `scripts/test.sh` | exit 0, all 6 packages |
+| Path and UUID grep; spec greps | only the made-up UUID; nothing |
+
+New or changed test cases: `theStateOfAnExitRun` 19, `aNewerRunThatHasNotPassedLocks` 16, `theCommandsOfTheRefusalParse` 16, `theSharedLineOfAnotherClickerLocksToo` 4, `eachReasonHasOneCommand` 5, `aNoteWithoutARunGoesToTheRunThatStartedLast` 5, `anOlderPassStaysButUnlocksNothing` 3, and 10 single tests. The old case "not answered with another clicker" now locks (in `theSharedLineOfAnotherClickerLocksToo`).
+
+## Choices the spec did not fix
+
+1. A run without a start record is `notMeasured` to `exitRunState`; the lock never looks at it.
+2. Of several end records the latest in time counts, of several owner answers too. A tool result `false` keeps the run `failed` even if a later `note 0` wrote `true`.
+3. "unlocks nothing" is also added when the latest run is `failed` but the line shows an older run's result (an owner's "no" on a run without a tool result).
+4. A never-run own line carries its condition, so the printed command has its `--env`; a never-run `shared` line has none.
+5. The printed commands give no `--seconds`.
+
+## For the planner
+
+- **A `shared` line that cannot be run again blocks every seize.** C17 asks every condition where a line was started to have passed. If `C1` was learned again on another transport, or the clicker is gone, after a run that was `failed`, `noEnd` or `notMeasured`, the printed command makes a new condition and the old one stays. Only emptying `runs/` clears it. It errs on the safe side; the run sheet could say so.
+
+## Notes for U2 (in addition)
+
+- An exit run writes, all as row `0` with one run id and condition: `numbers[Record.startedKey] = 1` first and before the open, then `seenAtStartKey`, then `fired` or `endedOtherwiseKey`. The first record's time orders the runs.
+- Write no row 0 record for a run that stops before `started`, or `note 0` without `--run` will pick it.
+- On a refusal print `lockMessage(locks, alias:)` and exit 2.

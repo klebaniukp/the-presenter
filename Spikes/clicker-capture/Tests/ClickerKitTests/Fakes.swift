@@ -1,4 +1,6 @@
 // Made-up devices: the vendor and product numbers mean nothing.
+import Foundation
+
 @testable import ClickerKit
 
 func key(_ id: UInt32) -> Usage { Usage(page: Usage.keyboardPage, id: id) }
@@ -50,4 +52,28 @@ func profile(
     Profile(
         alias: "C1", vendor: vendor, product: product, transport: transport, mapping: mapping, holdNext: holdNext,
         senders: Set(senders.map(InterfaceShape.init)))
+}
+
+/// The records of one exit run that started at `time` and ended up in `state`, in the order of writing.
+func exitRun(
+    _ route: String, _ state: ExitRunState = .passed, run: String? = nil, clicker: String = "C1",
+    transport: String = "USB", env: String = "none", at time: Double = 10, text: String = ""
+) -> [Record] {
+    let condition = Condition(clicker: clicker, transport: transport, route: route, env: env)
+    let id = run ?? "\(clicker)-\(route.replacing("/", with: "-"))-\(transport)-\(env)-\(Int(time))"
+    func record(
+        _ offset: Double, tool: Bool? = nil, owner: Bool? = nil, fired: Exit? = nil, flag: String? = nil,
+        note: String = ""
+    ) -> Record {
+        Record(
+            time: Date(timeIntervalSince1970: time + offset), row: "0", run: id, condition: condition, tool: tool,
+            owner: owner, fired: fired, numbers: flag.map { [$0: 1] } ?? [:], note: note)
+    }
+    var records = [record(0, flag: Record.startedKey)]
+    if state != .notMeasured { records.append(record(0.1, flag: Record.seenAtStartKey)) }
+    if state != .noEnd { records.append(record(0.2, fired: .time)) }
+    if state == .passed || state == .failed {
+        records += [record(1, tool: state == .passed), record(1, owner: true, note: text)]
+    }
+    return records
 }

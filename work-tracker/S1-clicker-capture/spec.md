@@ -1,6 +1,6 @@
 # Spec: spike S1, clicker capture
 
-Status: U1 built, spec revised (2026-12-22). U1 needs a fix round (C1 to C16, see below) before U2 starts. No device opened, seized or tapped, no permission requested.
+Status: U1 built with C1 to C16 (2026-12-22). **U2 may start once the U1 parts of C17 to C19 are in.** No device opened, seized or tapped, no permission requested.
 
 Labels: **header** = read in the installed macOS 27 SDK; **source** = read in Apple's published IOHIDFamily / IOKitUser / xnu code, `main` on 2026-12-22 (the admin rule is also in tags 2238.100.59 and 2238.120.5; which version macOS 26.7 runs is not known); **probe** = small program or read-only command run on macOS 26.7; **Apple** = Apple page fetched 2026-12-22; **reasoned** = inferred; **live** = only the live stage can tell.
 
@@ -44,6 +44,25 @@ Answers to `agents/U1-report.md`; the point's number is in brackets. Each change
 | C14 | Decision rule: "row 3 passes as `user`" alone did not support "the plan stands". Every route now needs all its rows, for every clicker | Decision rule | U1: `FINDINGS.md` |
 | C15 | A line with only unmeasured runs shows why | Rows | U1: `Verdict` (`Evidence.remarks`); `VerdictTests` |
 | C16 | Reading `runs/<alias>.json` as root: no symlink, regular file, at most 64 KB; a file without interfaces means "learn again" | Safety 8 | U1: `Learning`; `LearningTests` (decoding). U2: opening the file |
+
+## Changes after U1 round 2 (2026-12-22)
+
+C17 to C19 close the gap named in round 2 of `agents/U1-report.md`: an exit run that nobody answered left an older pass in force. C4's sentence "if a later run fails, the lock is back" was not true for such a run; it is replaced.
+
+| Tag | Change | Sections | Code and tests |
+|---|---|---|---|
+| C17 | An exit run logs its **start before it opens** the clicker. A line counts only if its **latest started run** is complete and passed; anything else locks | Safety 6, Evidence for row 0, Contracts | U1: `Record` (key `started`), `ExitResult.swift` (`exitRunState`), `Unlock.swift`; `ExitResultTests`, `UnlockTests` (one case turns round, see the tests). U2: writing the records in this order |
+| C18 | "Latest run" means the run that **started** last, in the table, for `note` and for the lock. Today a late note on an old run makes that run the newest, because the row 0 tool result is written at the time of the note | Rows, Evidence for row 0 | U1: `Verdict.swift` (`Evidence`, `ownerNote`); `VerdictTests` |
+| C19 | A refusal names each line, the run, the reason and the one command that settles it | Safety 6, Contracts | U1: `locked` returns reasons, `lockMessage`; `UnlockTests`. U2: printing it, exit 2 |
+| C20 | The coder's choices, decided one by one (below) | – | None for U1. U3: always writes `keyboardLearned` when a witness runs |
+
+**C20, "Choices the spec did not fix":**
+1. `--exit` without `--seconds` runs 10 s, a longer value is a usage error: **confirmed**. It never reaches the lock.
+2. Two matching clickers give `ambiguous`: **confirmed**. Every order of these checks refuses.
+3. Clicker absent: `notConfirmed` for a press, `interfaceMissing` for a return: **confirmed**. The second one waits for the next arrival.
+4. `learn` refuses `noKeyboardProof` and `virtualKeyboard`: **confirmed**, it follows from C7.
+5. `keyboardLearned` above 0 makes row 4 not measured, whatever the witness or the owner saw: **confirmed**. The key press may have been the keyboard's.
+6. The added names and the `ClickerKit.Confirmation` prefix in tests: **confirmed**.
 
 ## Goal and non-goals
 
@@ -152,17 +171,43 @@ Exit codes: 0 done, 1 failed, 2 usage or refused, 3 permission missing. Without 
 
 **5. Time limit.** Default 60 s, allowed 5–300 s, no way to turn it off. The larger of wall clock and steady clock counts. A seize or `--swallow` is limited to **10 s** until its own exits are proven (next point); a longer `--seconds` is then refused, not shortened. Seconds left are printed every 10 s.
 
-**6. Prove the exits first [C4].** Pure function `locked`, asked before the first open. "Proven" means the line's verdict is `works` or `works with caveat`; if a later run fails, the lock is back.
+**6. Prove the exits first [C4].** Pure function `locked`, asked before the first open. **[C17]** A line is "proven" only if its **latest started run** is `passed` (table below). An older pass never counts once a newer run has started.
 
 | To run | These lines of row 0 must be proven |
 |---|---|
 | `learn`, `exits`, `listen`, `tap` without `--swallow` | None: shared opens only |
-| `seize`, `tap --swallow`, up to 10 s, with or without `--exit` | All six `shared/…`: `time`, `control-c`, `terminate`, `hangup`, `stuck`, `crash`. Each with any clicker, transport and env, and with no such line on `doesn't`: they prove the tool's own exit code |
+| `seize`, `tap --swallow`, up to 10 s, with or without `--exit` | All six `shared/…`: `time`, `control-c`, `terminate`, `hangup`, `stuck`, `crash`. They prove the tool's own exit code, so any clicker, transport and env will do. **[C17]** But every condition in which such a line was ever started must have a passed latest run |
 | `seize` over 10 s as the user | The above, and `seized-user/` `time`, `stuck`, `control-c`, `hangup` for **this** clicker, transport and env |
 | `seize` over 10 s as root | The above six, and `seized-root/` `time`, `stuck`, `control-c`, `hangup` for this clicker, transport and env. `seized-user` lines do not count: with `sudo` the signals take another way |
 | `tap --swallow` over 10 s | The above six, and `tap/time`, `tap/stuck` for this clicker, transport and env |
 
 `--exit` runs are always limited to 10 s. After a change to the exit code, start with an empty `runs/`.
+
+**State of an exit run [C17].** The first match counts:
+
+| State | The run's records | Seen by | Way out |
+|---|---|---|---|
+| `failed` | Tool result false, or the owner said `no` | Tool or owner | Run it again. If it fails again, stop and report |
+| `noEnd` | Started, but no record of how it ended: killed, hung, or still running | Tool | Wait until it has ended, run it again |
+| `notMeasured` | Our client was never seen, or the run ended for a reason that is no exit | Tool | Run it again |
+| `noAnswer` | Started, seen and ended, but no tool result from `note 0` or no owner's answer | Tool | `note 0`, once |
+| `passed` | Seen at the start, the named exit fired, nothing left (`note 0`), owner said `yes` | Tool and owner | – |
+
+What the tool sees alone: which exit fired, that its client was there, that process, client and tap are gone. What only the owner adds: it ended **when it should**, and the clicker works in TextEdit again. So a run needs one note, and `noEnd` and `notMeasured` need none.
+
+A run that the guard refuses, or that stops before the start record, held nothing and changes no line. Runs without `--exit` are no evidence for a named exit; if one is still holding the clicker, `heldByOther` stops the next. Order is by the Mac's clock: do not set it back between runs.
+
+**What a refusal prints [C19]**, one block per line, for example:
+
+```
+refused: these exits are not proven by their latest run
+  shared/stuck      C1/USB/none  run <id>: no answer yet. Did it end as it should?
+                    clicker-spike note 0 --run <id> yes|no
+  seized-root/time  C1/USB/none  run <id>: did not log how it ended. Wait until it has ended, then:
+                    sudo clicker-spike seize C1 --exit time
+  shared/hangup     never run:
+                    clicker-spike exits C1 --exit hangup
+```
 
 **7. Exits.**
 
@@ -208,7 +253,11 @@ public func suggestion(for: Chord) -> Action?
 public func keyboardProof(_ typed: [(GroupKey, Usage)]) -> GroupKey?       // nil unless exactly one group typed G, O, Return
 public enum Confirmation: Equatable, Sendable { case pressed(by: UInt64), returned(InterfaceShape) }   // [C9] `returned` only from reacquire
 public func mayCapture(profile: Profile, all: [Interface], proof: GroupKey?, confirmed: Confirmation?) throws(Refusal) -> [Interface]
-public func locked(_ command: Command, asRoot: Bool, clicker: String, transport: String, records: [Record]) -> [String]   // [C4] unproven routes; empty = go
+public enum ExitRunState: Equatable, Sendable { case failed, noEnd, notMeasured, noAnswer, passed }        // [C17]
+public func exitRunState(_ run: [Record]) -> ExitRunState                                                // the row 0 records of one run
+public struct Lock: Equatable, Sendable { public let route: String; public let condition: Condition?; public let run: String?; public let state: ExitRunState? }   // [C19] nil = never run
+public func locked(_ command: Command, asRoot: Bool, clicker: String, transport: String, records: [Record]) -> [Lock]   // [C4, C17] empty = go
+public func lockMessage(_ locks: [Lock], alias: String) -> String                                        // [C19]
 public func exitResult(expected: Exit, fired: Exit?, endedOtherwise: Bool, seenAtStart: Bool, stillThere: Bool) -> Bool?   // [C5]
 public struct TapMatcher { public mutating func hid(_: Chord, _: Edge, at: Double); public mutating func event(keyCode: Int, _: Edge, modifiers: Set<UInt32>, at: Double) -> TapDecision }
 public enum TapDecision: Equatable, Sendable { case swallow, pass, wait }   // wait → after 20 ms: pass
@@ -246,7 +295,7 @@ The guard is asked inside `reacquire` for **every** `arrived`, retries included,
 
 ### Rows, evidence, verdict
 
-One table line per row **and condition**. Conditions are `clicker/transport/route/env`, with route `user`, `root`, `tap`, `mapping` or `shared`, and in row 0 the routes below. The rules of S4 apply: the latest run **with a tool result** counts; an unmeasured run never replaces a result; older opposite results are mentioned; a result under one condition never changes another line; the owner's note belongs to one run.
+One table line per row **and condition**. Conditions are `clicker/transport/route/env`, with route `user`, `root`, `tap`, `mapping` or `shared`, and in row 0 the routes below. The rules of S4 apply: the latest run **with a tool result** counts; an unmeasured run never replaces a result; older opposite results are mentioned; a result under one condition never changes another line; the owner's note belongs to one run. **[C18]** "Latest" is the run that started last: a run's time is that of its first record, never that of a note or of a tool result that `note` wrote.
 
 **[C4, C11] Lines always shown, `not run` until measured** (34 in an empty table, no blank condition):
 
@@ -261,10 +310,17 @@ One table line per row **and condition**. Conditions are `clicker/transport/rout
 
 **[C15]** A line with only unmeasured runs stays `not run`, and its note says "last run gave no result: …" with that run's note, for example `heldByOther`.
 
-**Evidence for row 0 [C5].** At the start the run looks up its own client under the device (for `seized-…` with option bit 0, after a successful open; for `tap/…` its tap in the tap list) and logs `seenAtStart`. Before releasing, the exit that runs logs `fired`; `crash` logs it just before the deliberate abort, `stuck` is logged by the watchdog. These records have no tool result. `note 0`, a new process, then checks that the process is gone and no client or tap of its pid (part of the run id) is left, and writes the tool result, followed by the owner's answer:
+**Evidence for row 0 [C5, C17].** An exit run writes up to three records without a tool result:
+1. `started`, after the guard and the owner's press, **before** the open that the exit is about (for `tap/…` before the tap is created). If it cannot be written, nothing is opened (exit 1). The tool also prints the `note` command for this run now, because after `crash` it no longer can.
+2. `seenAtStart`: its own client is under the device (for `seized-…` with option bit 0, after a successful open; for `tap/…` its tap is in the tap list).
+3. The end: `fired`, before releasing, or `endedOtherwise`. `crash` logs it just before the deliberate abort, for `stuck` the watchdog logs it. If the release then hangs, the watchdog adds `stuck`, and the later record counts.
+
+`note 0`, a new process, then checks that the process is gone and no client or tap of its pid (part of the run id) is left, and writes the tool result, followed by the owner's answer:
 - not measured, if our client was not seen at the start, or the run ended for another reason, such as a lost keyboard;
 - true, if the exit that fired is the named one and nothing is left;
 - false otherwise, also if no exit was logged at all.
+
+**[C17]** The table keeps showing an older result when the latest run is `noEnd`, `notMeasured` or `noAnswer`, as for every row. Its note then gives the reason and adds "unlocks nothing": the table reports what was observed, the lock asks whether that is still current.
 
 | Row | Question | Tool measures | Owner judges |
 |---|---|---|---|
@@ -343,11 +399,14 @@ One branch and small pull request per unit, stacked. No attribution lines in com
 - C2: hold = Next's chord, Previous's, a new one; a hold press from another interface makes it a sender.
 - C4: `locked` for every line of the table; `seized-user` does not unlock root; another clicker, transport or env does not unlock; a later failure locks again; 10 s and 11 s; `--exit` with 11 s refused.
 - C5: every branch of `exitResult`.
+- C17: every state of `exitRunState`, and each non-passed state as the latest run after a pass locks (`shared/…`, `seized-…` and `tap/…`), also when it is the latest run of **another** clicker's `shared` line (the case "not answered with another clicker" now locks); a pass after it unlocks; a tool result without an owner's answer, and the reverse, lock.
+- C18: run A passes, run B starts, then A is noted again: B stays the latest in lock, table and `note`; `note 0` without `--run` goes to B.
+- C19: each reason names line, run and command; `sudo` only for `seized-root`.
 - C7: virtual proof (transport `Virtual`, missing); built-in without transport accepted as proof; held by another on a second interface of the group.
 - C9: guard asked on each of five retries; second interface arrives later.
 - C10 to C12, C15: row 4 without witness and `yes` gives the caveat; `witness` 0 with `witnessAll` 0 or absent: not measured, and an older result stays; empty table: 34 lines, no empty condition; the reason of an unmeasured run is shown.
 
-**U2 tests** (fakes for clock, exits, device opener, registry). Nothing is opened without permission. The guard is asked before every exclusive open. `exclusiveAccess` leads to close. A shared open never has the seize option. Release happens once for each cause; proven keyboard lost → release. A limit of 0, 4 or 301 is refused; 10 s cap before the proof. A silent HID queue or main thread → forced exit. Root refused for all but `seize`. Row 0: see C5. If the second of two opens fails, the first is closed. A stale open is closed. The guard gets a fresh registry reading each time. A mapping without `--mapped`, and the reverse, are refused.
+**U2 tests** (fakes for clock, exits, device opener, registry). Nothing is opened without permission. The guard is asked before every exclusive open. `exclusiveAccess` leads to close. A shared open never has the seize option. Release happens once for each cause; proven keyboard lost → release. A limit of 0, 4 or 301 is refused; 10 s cap before the proof. A silent HID queue or main thread → forced exit. Root refused for all but `seize`. Row 0: see C5 and C17: the start record is written before the open, a failed write opens nothing, a killed run leaves `noEnd`. If the second of two opens fails, the first is closed. A stale open is closed. The guard gets a fresh registry reading each time. A mapping without `--mapped`, and the reverse, are refused.
 
 **U3 tests.** Swallowed only with a matching HID press; press from the laptop alone passes; both at once: only one is swallowed; HID report 10 ms late: swallowed; 25 ms late: passed; key up follows its key down; extra modifier passes; disabled by the system → ends, never re-enabled; the default is listen-only.
 
@@ -367,12 +426,14 @@ Before the live stage a fresh reviewer reads the guard, the exits and the tap ru
 
 ## Live run sheet (owner, about 60 minutes for the first clicker, 25 for each further one)
 
+**If a `shared` exit line can no longer be repeated** (its latest run did not pass and the clicker has since been learned on another transport, or is gone), it blocks every seize. This errs on the safe side. The only way to clear it is to empty `runs/` and prove the exits again (added by the orchestrator after U1 round 3, 2026-12-22).
+
 You need the clicker, its cable or pairing, and TextEdit with an empty document. Save your work; quit Karabiner and Logi Options+. `T` is the tool's path. **If anything seems stuck: Control-C, or close the Terminal window with the mouse, or wait. Every run ends by itself after at most 5 minutes, at first after 10 seconds.** After each run, use the `note` line it prints.
 
 1. `T access --ask`. Allow **Terminal** in System Settings → Privacy & Security → Input Monitoring, restart Terminal, run `T access`.
 2. `T list`. Plug in or pair the clicker, `T list` again: a new group. The Mac's own keyboard must say `refused: builtIn`. **If not, stop.**
 3. `T learn C1`. Answer rows 1 and 2.
-4. Exits, clicker open but not seized: `T exits C1 --exit time --seconds 5`, then `stuck`, `crash`, `control-c`, `terminate` (the tool prints the `kill` line for a second window), `hangup` (close the window). `T note 0 yes|no` after each. **If one says `doesn't`, stop.**
+4. Exits, clicker open but not seized: `T exits C1 --exit time --seconds 5`, then `stuck`, `crash`, `control-c`, `terminate` (the tool prints the `kill` line for a second window), `hangup` (close the window). `T note 0 yes|no` after each, before the next run **[C17]**. **If one says `doesn't`, stop.**
 5. Control run: `T listen C1`, TextEdit in front, 10 presses, then type `asdf asdf` on the laptop. The cursor should move; that is expected here.
 6. Seize without root: `T seize C1 --seconds 10`. "Not privileged" is the expected answer for a keyboard clicker; it is a result, not a fault. If it **works**, leave out `sudo` in steps 7 to 9.
 7. If you agreed to question 1 **[C4]**: `sudo T seize C1 --exit time --seconds 10`, then `--exit stuck`, `control-c`, `hangup`. After each: does the clicker work in TextEdit again? `T note 0 yes|no`. **If one says `doesn't`, stop.** Until all four pass, longer runs are refused.

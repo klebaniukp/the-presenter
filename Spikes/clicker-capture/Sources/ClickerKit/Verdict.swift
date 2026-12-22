@@ -14,8 +14,26 @@ let reacquireLimitMs = 2000.0
 private let toolOnlyRows: Set = ["3", "7"]
 
 /// The last of `records` in time; on a tie, the one logged later.
-private func latest(_ records: [Record]) -> Record? {
+func latest(_ records: [Record]) -> Record? {
     records.reduce(nil) { best, record in record.time >= best?.time ?? .distantPast ? record : best }
+}
+
+/// When each run started: the time of its first record. Never that of a note, or of the result that
+/// `note` writes, which can come long after.
+func runStarts(_ records: [Record]) -> [String: Date] {
+    records.reduce(into: [:]) { starts, record in
+        guard record.owner == nil else { return }
+        starts[record.run] = min(starts[record.run] ?? record.time, record.time)
+    }
+}
+
+/// A record of the run that started last; on a tie, the one logged later.
+func lastStarted(_ records: [Record], starts: [String: Date]) -> Record? {
+    let start = { (record: Record) in starts[record.run] ?? .distantPast }
+    return records.reduce(nil) { best, record in
+        guard let best else { return record }
+        return start(record) >= start(best) ? record : best
+    }
 }
 
 /// When each clicker was first seen by the witness in a `listen` run, per transport and env. Until
@@ -79,18 +97,19 @@ private func passes(_ record: Record) -> Bool {
 
 /// What the logs say about one row under one condition. Other conditions never enter it.
 struct Evidence {
-    /// The result record of the latest run that has one. A later run without a result does not replace it.
+    /// The result record of the run that started last among those that have one. A later run without a
+    /// result does not replace it.
     let result: Record?
     /// The latest owner's note on that run.
     let owner: Record?
     /// What the table adds about the other runs of this condition.
     let remarks: [String]
 
-    /// `mine`: the records of this row and condition. `controls`: from all records.
-    init(_ mine: [Record], controls: Controls) {
+    /// `mine`: the records of this row and condition. `controls` and `starts`: from all records.
+    init(_ mine: [Record], controls: Controls, starts: [String: Date]) {
         let measurements = mine.filter { $0.owner == nil }
         let results = measurements.filter { isResult($0, controls) }
-        let newest = latest(results)
+        let newest = lastStarted(results, starts: starts)
         // A run should have one result; should it have more, a failed one wins.
         let failedRuns = Set(results.filter { !passes($0) }.map(\.run))
         let chosen = newest.map { newest in results.last { $0.run == newest.run && !passes($0) } ?? newest }
@@ -110,8 +129,9 @@ struct Evidence {
                 remarks.append("\(opposite) earlier \(opposite == 1 ? "run" : "runs") \(failed ? "passed" : "failed")")
             }
         }
-        let later = measurements.filter { !runs.contains($0.run) && $0.time > chosen?.time ?? .distantPast }
-        if let last = latest(later) {
+        let since = chosen.flatMap { starts[$0.run] } ?? .distantPast
+        let later = measurements.filter { !runs.contains($0.run) && starts[$0.run, default: .distantPast] > since }
+        if let last = lastStarted(later, starts: starts) {
             let records = later.filter { $0.run == last.run }
             let reasons = [
                 records.last { !$0.note.isEmpty }?.note,
@@ -120,6 +140,15 @@ struct Evidence {
             .compactMap(\.self).joined(separator: "; ")
             let what = chosen == nil ? "last run gave no result" : "a later run gave no result"
             remarks.append(reasons.isEmpty ? what : "\(what): \(reasons)")
+        }
+        // Row 0: the line may still show an older pass while the lock asks about a newer run.
+        let started = measurements.filter { $0.row == "0" && $0.numbers[Record.startedKey] == 1 }
+        if let last = lastStarted(started, starts: starts) {
+            let state = exitRunState(mine.filter { $0.run == last.run })
+            // A failed run whose result is the one shown needs no more words.
+            if state != .passed, state != .failed || chosen?.run != last.run {
+                remarks.append("\(state.reason); unlocks nothing")
+            }
         }
         self.remarks = remarks
     }
@@ -142,7 +171,7 @@ struct Evidence {
 
 public func verdict(row: String, condition: Condition, records: [Record]) -> Verdict {
     let mine = records.filter { $0.row == row && $0.condition == condition }
-    return Evidence(mine, controls: Controls(records)).verdict(row: row)
+    return Evidence(mine, controls: Controls(records), starts: runStarts(records)).verdict(row: row)
 }
 
 public enum NoteRefusal: Error, Equatable {
@@ -150,13 +179,16 @@ public enum NoteRefusal: Error, Equatable {
     case unknownRun
 }
 
-/// The record of the owner's answer on one run of a row: the latest run, unless `run` names another.
+/// The record of the owner's answer on one run of a row: the run that started last, unless `run` names
+/// another.
 /// It takes that run's id and condition.
 public func ownerNote(
     row: String, run: String?, yes: Bool, pressed: Int?, text: String, records: [Record]
 ) throws(NoteRefusal) -> Record {
     let runs = records.filter { $0.row == row && $0.owner == nil && (run == nil || $0.run == run) }
-    guard let judged = latest(runs) else { throw run == nil ? .noRun : .unknownRun }
+    guard let judged = lastStarted(runs, starts: runStarts(records)) else {
+        throw run == nil ? .noRun : .unknownRun
+    }
     let numbers = pressed.map { [Record.pressedKey: Double($0)] } ?? [:]
     return Record(row: row, run: judged.run, condition: judged.condition, owner: yes, numbers: numbers, note: text)
 }

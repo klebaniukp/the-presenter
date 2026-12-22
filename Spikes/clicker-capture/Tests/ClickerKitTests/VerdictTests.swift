@@ -408,3 +408,52 @@ func tableEscapesNotes(note: String, expected: String) {
     let table = resultsTable([measured(true), noted(true, text: note)])
     #expect(table.contains("| works with caveat |  | \(expected) |"))
 }
+
+private let exitLine = Condition(clicker: "C1", transport: "USB", route: "shared/time", env: "none")
+
+/// Run `a` passed and was noted; run `b` started after it; then `a` is noted again, later than `b`.
+private func notedLate(_ b: ExitRunState) -> [Record] {
+    let again = [
+        measured(true, row: "0", at: 90, run: "a", condition: exitLine),
+        noted(true, row: "0", at: 90, run: "a", condition: exitLine),
+    ]
+    return exitRun("shared/time", run: "a", at: 10) + exitRun("shared/time", b, run: "b", at: 20) + again
+}
+
+private func exitCells(_ records: [Record]) -> [String]? {
+    lines(of: "0", records).first { $0[1] == "C1/USB/shared/time/none" }.map { [$0[3], $0[5]] }
+}
+
+@Test func theLatestRunIsTheOneThatStartedLast() {
+    #expect(exitCells(notedLate(.failed)) == ["doesn't", "1 earlier run passed"])
+    #expect(verdict(row: "0", condition: exitLine, records: notedLate(.failed)) == .no)
+}
+
+@Test(arguments: [ExitRunState.noEnd, .notMeasured, .noAnswer, .failed, .passed])
+func aNoteWithoutARunGoesToTheRunThatStartedLast(state: ExitRunState) throws {
+    let record = try ownerNote(row: "0", run: nil, yes: true, pressed: nil, text: "", records: notedLate(state))
+    #expect(record.run == "b")
+}
+
+@Test(arguments: [
+    (ExitRunState.noEnd, "did not log how it ended"), (.notMeasured, "was not measured"),
+    (.noAnswer, "no answer yet"),
+])
+func anOlderPassStaysButUnlocksNothing(state: ExitRunState, reason: String) {
+    #expect(exitCells(notedLate(state)) == ["works", "a later run gave no result; \(reason); unlocks nothing"])
+    let only = exitRun("shared/time", state)
+    #expect(exitCells(only) == ["not run", "last run gave no result; \(reason); unlocks nothing"])
+}
+
+@Test func aPassedOrShownFailedRunAddsNoWarning() {
+    #expect(exitCells(exitRun("shared/time")) == ["works", ""])
+    #expect(exitCells(exitRun("shared/time", .failed)) == ["doesn't", ""])
+}
+
+/// The owner answered "no" to a run without a tool result: the older pass is shown, and said to be void.
+@Test func aFailedRunWithoutAResultIsNamed() {
+    let records =
+        exitRun("shared/time", run: "a", at: 10) + exitRun("shared/time", .noAnswer, run: "b", at: 20)
+        + [noted(false, row: "0", at: 21, run: "b", condition: exitLine)]
+    #expect(exitCells(records) == ["works", "a later run gave no result; failed; unlocks nothing"])
+}
