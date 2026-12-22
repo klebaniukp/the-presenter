@@ -11,8 +11,8 @@ struct PDFActiveContent: Sendable {
     var scripts: [Int] = []
     var isComplete = true // false: a limit was reached, or something could not be looked at
 
-    /// Blocking. Calls `probe.progressed()` and checks `probe.isCancelled` at every page and annotation. `pages` is the
-    /// number of pages to look at, from the first on.
+    /// Blocking. Calls `probe.progressed()` and checks `probe.isCancelled` at every page, annotation and action. `pages`
+    /// is the number of pages to look at, from the first on.
     ///
     /// The CoreGraphics references are not `Sendable` and need not be: they are made here and stay in synchronous
     /// calls on the caller's thread.
@@ -55,6 +55,8 @@ private struct PDFActiveScan {
     private static let actionsPerEntry = 16
     /// Of a file name or address. A longer one is not copied: many annotations can share one huge string.
     private static let targetBytes = 4_096
+    /// Of an address, looked at for its scheme before anything else is read.
+    private static let schemeBytes = 64
     private static let mediaExtensions: Set<String> = [
         "mp4", "m4v", "mov", "avi", "mpg", "mpeg", "3gp", "3g2", "wmv", "wma", "asf", "webm", "mkv", "flv", "swf",
         "ogg", "ogv", "mp3", "m4a", "aac", "wav", "aif", "aiff",
@@ -128,6 +130,8 @@ private struct PDFActiveScan {
         var queue = first
         var index = 0
         while index < queue.count {
+            // One action can take CoreGraphics long to read: time, cancel and the stall watch are looked at for each.
+            guard goesOn() else { return }
             guard index < Self.actionsPerEntry else {
                 found.isComplete = false
                 return
@@ -167,11 +171,18 @@ private struct PDFActiveScan {
         } else if Self.isName(action, "S", oneOf: ["GoToR"]) {
             if isMediaFile(file(of: action)) { kinds.media = true }
         } else if Self.isName(action, "S", oneOf: ["URI"]) {
-            // A web link is not followed by the player and is not reported.
-            guard let address = text(action, "URI"), isMediaFile(address) else { return }
-            let scheme = Self.scheme(of: address)
-            if scheme == nil || scheme == "file" { kinds.media = true }
+            if isMediaFile(localAddress(of: action)) { kinds.media = true }
         }
+    }
+
+    /// `/URI` without its `#` and `?` parts, if it names a file of this computer. A web link is not followed by the
+    /// player and is not reported, so it is left alone before its length is looked at.
+    private mutating func localAddress(of action: CGPDFDictionaryRef) -> String? {
+        var string: CGPDFStringRef?
+        if CGPDFDictionaryGetString(action, "URI", &string), let string, let scheme = Self.scheme(of: string),
+           scheme != "file", scheme != "run" { return nil }
+        guard let address = text(action, "URI") else { return nil }
+        return String(address.prefix { $0 != "#" && $0 != "?" })
     }
 
     /// `/F`: a name, or a file specification.
@@ -201,12 +212,16 @@ private struct PDFActiveScan {
         return Self.mediaExtensions.contains(name[name.index(after: dot)...].lowercased())
     }
 
-    /// Lower case; nil for a relative address.
-    private static func scheme(of address: String) -> String? {
-        guard let colon = address.firstIndex(of: ":"), let first = address.first, first.isASCII, first.isLetter,
-              address[..<colon].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "+-.".contains($0)) })
-        else { return nil }
-        return address[..<colon].lowercased()
+    /// Lower case, from the first bytes where they are. Nil for a relative address, and for a single letter before the
+    /// colon, which is a drive.
+    private static func scheme(of address: CGPDFStringRef) -> String? {
+        guard let bytes = CGPDFStringGetBytePtr(address) else { return nil }
+        let start = UnsafeBufferPointer(start: bytes, count: min(CGPDFStringGetLength(address), schemeBytes))
+        guard let colon = start.firstIndex(of: UInt8(ascii: ":")), colon > 1 else { return nil }
+        let name = String(decoding: start[..<colon], as: UTF8.self)
+        guard let first = name.first, first.isASCII, first.isLetter,
+              name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "+-.".contains($0)) }) else { return nil }
+        return name.lowercased()
     }
 
     private static func actions(of dictionary: CGPDFDictionaryRef, under keys: [String]) -> [CGPDFDictionaryRef] {
