@@ -10,6 +10,13 @@ public struct SessionStatus: Equatable, Sendable {
     public var show: ShowLoadResult? // nil until loaded
     /// False: the last write failed, another copy of the app runs, or the library has not said yet whether one does.
     public var isSaving = true
+    public var otherShow: OtherShow?
+
+    /// Another copy of the app had the show file, and saved a different show in it before this one could save.
+    public enum OtherShow: Equatable, Sendable {
+        case taken // nothing had been edited here, so its show is now the show here
+        case keptAside(URL) // both were edited: the show here goes on, the other is in this file
+    }
 }
 
 /// The deck to offer again. The operator answers with `.returnTo(item.id, slide:)` or `.dismissResume`.
@@ -28,6 +35,12 @@ public struct ResumeOffer: Equatable, Sendable {
     public internal(set) var status = SessionStatus()
     /// For importing, renaming, checking again and thumbnails. To delete an entry, use `remove` of the session.
     public internal(set) var library: Library?
+
+    enum FileHold {
+        case own // written only from here, as far as anyone can know
+        case read(Data?) // it may be another copy's; these were its bytes, nil: none
+        case lost // it was written from here, and then another copy had it
+    }
 
     static let missingEntry = PreflightResult(status: .red, issues: ["This file is no longer in the library."])
 
@@ -51,10 +64,12 @@ public struct ResumeOffer: Equatable, Sendable {
     @ObservationIgnored var isOpening = false
     @ObservationIgnored var hasSeenOtherCopy = false // in the present attempt to open
     @ObservationIgnored var openWaiter: CheckedContinuation<Void, Never>? // until the time to open is up
-    @ObservationIgnored var closeWaiter: CheckedContinuation<Bool, Never>?
+    @ObservationIgnored var closeWaiter: CheckedContinuation<String, Never>?
     @ObservationIgnored var isClosed = false
-    @ObservationIgnored private var isBadFileInPlace = false // the show file is unreadable, and was only read
-    @ObservationIgnored private var isMovingFile = false
+    @ObservationIgnored var closing: Task<Void, Never>?
+    @ObservationIgnored var fileHold = FileHold.own
+    @ObservationIgnored private var isEdited = false // by the operator; counts only while `fileHold` is not `own`
+    @ObservationIgnored private var isTakingFile = false
     @ObservationIgnored var hasLaunched = false
     @ObservationIgnored private var hasStartedStage = false
     @ObservationIgnored private var hasSettled = false // the first start has ended, well or badly
@@ -98,11 +113,9 @@ public struct ResumeOffer: Equatable, Sendable {
         hasLaunched = true
         await openLibraryInTime()
         guard !isClosed else { return }
-        let mayMove = !mayBelongToOtherCopy
-        let loaded = await loadShow(mayMove: mayMove)
+        let loaded = await loadShow()
         guard !isClosed else { return }
         status.show = loaded
-        if case .unreadable = loaded { isBadFileInPlace = !mayMove }
         let restored: RestoredShow? = if case .restored(let show) = loaded { show } else { nil }
         startStage(after: restored)
     }
@@ -114,7 +127,7 @@ public struct ResumeOffer: Equatable, Sendable {
         self.controller = controller
         state = controller.state
         if mayBelongToOtherCopy { status.isSaving = false } else { startSaving() }
-        noteMissing()
+        noteMissing(in: controller.state.show)
         // First: a saved item may name an asset folder that opening the library has deleted.
         change(controller) { _ in }
         status.isRunning = true
@@ -158,12 +171,15 @@ public struct ResumeOffer: Equatable, Sendable {
     // MARK: The show file
 
     /// No time limit: giving up would bring up an empty show, and then save it over the real one.
-    private func loadShow(mayMove: Bool) async -> ShowLoadResult {
-        let (file, began) = (places.showFile, ContinuousClock.now)
-        let loaded = await withCheckedContinuation { waiter in
-            DispatchQueue.global(qos: .userInitiated).async {
-                waiter.resume(returning: mayMove ? ShowStateStore(fileURL: file).load(now: Date()) : Self.look(at: file))
-            }
+    private func loadShow() async -> ShowLoadResult {
+        let (isOwn, began) = (!mayBelongToOtherCopy, ContinuousClock.now)
+        let loaded: ShowLoadResult
+        if isOwn {
+            loaded = await onFile(clean: status.library == .open) { ShowStateStore(fileURL: $0.url).load(now: Date()) }
+        } else {
+            let (bytes, seen) = await onFile { Self.look(at: $0.url) }
+            fileHold = .read(bytes)
+            loaded = seen
         }
         let outcome = switch loaded {
         case .nothingSaved: "nothing saved"
@@ -174,32 +190,80 @@ public struct ResumeOffer: Equatable, Sendable {
         return loaded
     }
 
-    /// The file may belong to another copy of the app: `ShowStateStore.load` would move a bad one away from it.
-    private nonisolated static func look(at file: URL) -> ShowLoadResult {
-        guard FileManager.default.fileExists(atPath: file.path) else { return .nothingSaved }
-        do throws(ShowSnapshotError) {
-            guard let data = try? Data(contentsOf: file) else { throw .corrupt }
-            return .restored(try ShowSnapshot.decode(data))
-        } catch {
-            return .unreadable(error, movedTo: nil)
+    /// Runs `work` off the main actor. `clean`: this copy has the library and has not saved yet.
+    private func onFile<Value: Sendable>(clean: Bool = false, _ work: @escaping @Sendable (ShowFile) -> Value) async -> Value {
+        let file = ShowFile(url: places.showFile)
+        return await withCheckedContinuation { waiter in
+            DispatchQueue.global(qos: .userInitiated).async {
+                if clean { file.removeLeftovers() }
+                waiter.resume(returning: work(file))
+            }
         }
     }
 
-    /// Whoever has the library has the show file too. While the library does not answer, nobody knows.
+    /// The file may belong to another copy of the app: `ShowStateStore.load` would move a bad one away from it.
+    private nonisolated static func look(at file: URL) -> (bytes: Data?, ShowLoadResult) {
+        guard FileManager.default.fileExists(atPath: file.path) else { return (nil, .nothingSaved) }
+        let bytes = try? Data(contentsOf: file)
+        do throws(ShowSnapshotError) {
+            guard let bytes else { throw .corrupt }
+            return (bytes, .restored(try ShowSnapshot.decode(bytes)))
+        } catch {
+            return (bytes, .unreadable(error, movedTo: nil))
+        }
+    }
+
+    /// A copy that has the library has the show file too, and while the library does not answer nobody knows. If it
+    /// fails to open otherwise, nobody holds it: two copies then both save, and neither can tell (accepted, see the spec).
     private var mayBelongToOtherCopy: Bool { status.library == .opening || status.library == .failed(.inUse) }
 
-    /// Also writes what changed while nothing was saved. A bad file that was only read is moved aside first.
+    /// Also writes what changed while nothing was saved. If another copy may have had the file, it is looked at first.
     func startSaving() {
-        guard stage.saver == nil, !isMovingFile, !isClosed else { return }
-        guard isBadFileInPlace else { return makeSaver() }
+        guard stage.saver == nil, !isTakingFile, !isClosed else { return }
+        if case .own = fileHold { return makeSaver() }
         status.isSaving = false
-        isMovingFile = true
+        isTakingFile = true
         Task {
-            let loaded = await loadShow(mayMove: true)
-            isMovingFile = false
-            if case .unreadable = loaded { status.show = loaded }
-            isBadFileInPlace = false
-            if !mayBelongToOtherCopy { startSaving() }
+            await takeFile()
+            isTakingFile = false
+        }
+    }
+
+    /// A show that another copy saved is never written over without a copy of it: it becomes the show here if nothing
+    /// was edited here, else it is kept aside. What is on stage stays.
+    private func takeFile() async {
+        var isAllowed: Bool { !isClosed && !mayBelongToOtherCopy }
+        while isAllowed {
+            let (bytes, found) = await onFile(clean: status.library == .open) { Self.look(at: $0.url) }
+            guard isAllowed else { return }
+            switch found {
+            case .nothingSaved: break
+            case .unreadable:
+                let loaded = await onFile { ShowStateStore(fileURL: $0.url).load(now: Date()) } // moves it aside
+                guard isAllowed else { return }
+                status.show = loaded
+            case .restored(let other):
+                if case .read(let seen) = fileHold, seen == bytes { break }
+                let isLost = if case .lost = fileHold { true } else { false }
+                if isEdited || isLost {
+                    guard let aside = await onFile({ $0.keepAside() }) else {
+                        note("the other copy's show cannot be kept aside, not saving")
+                        try? await sleep(retrySeconds)
+                        continue
+                    }
+                    guard isAllowed else { return }
+                    status.otherShow = .keptAside(aside)
+                    note("the other copy's show is kept aside")
+                } else if let controller {
+                    noteMissing(in: other.state.show)
+                    change(controller) { $0 = other.state.show }
+                    status.otherShow = .taken
+                    note("the other copy's show is taken")
+                }
+            }
+            fileHold = .own
+            isEdited = false
+            return makeSaver()
         }
     }
 
@@ -244,26 +308,38 @@ public struct ResumeOffer: Equatable, Sendable {
         let old = controller.state.show
         var show = old
         change(&show)
+        if show.normalized() != old { isEdited = true }
         show.loop = show.loop.map(refreshed)
         show.situational = show.situational.map(refreshed)
         show.queue = show.queue.map(refreshed)
         show = show.normalized() // as the core will hold it
         // These may have left the show, and can be started all the same.
-        let resumable = resumePoints(controller.state).filter { refreshed($0) != $0 }.map(refreshed)
+        let resumable = staleCopies(controller.state)
         guard show != old || !resumable.isEmpty else { return false }
         controller.send(.showEdited(show, resumable: resumable))
         return true
     }
 
-    private func resumePoints(_ state: ShowState) -> [Item] {
-        [state.interruption?.point.item, state.lastPresented?.item].compactMap(\.self)
+    /// Copies that need not be in the show, newest first.
+    private func copies(_ state: ShowState) -> [Item] {
+        [state.playback?.item, state.interruption?.point.item, state.lastPresented?.item].compactMap(\.self)
+    }
+
+    /// One for each deck that has a copy the library knows better about. It is made from the newest copy: the settings
+    /// in an older one are out of date.
+    private func staleCopies(_ state: ShowState) -> [Item] {
+        var newest: [Item] = [], stale: Set<ItemID> = []
+        for item in copies(state) {
+            if !newest.contains(where: { $0.id == item.id }) { newest.append(item) }
+            if refreshed(item) != item { stale.insert(item.id) }
+        }
+        return newest.filter { stale.contains($0.id) }.map(refreshed)
     }
 
     /// With the library just opened: what the show names and the library does not have is gone.
-    func noteMissing() {
-        guard let entries, let state = controller?.state else { return }
-        let show = state.show
-        let items = show.queue + [show.loop, show.situational].compactMap(\.self) + resumePoints(state)
+    func noteMissing(in show: Show) {
+        guard let entries else { return }
+        let items = show.queue + [show.loop, show.situational].compactMap(\.self) + (controller.map { copies($0.state) } ?? [])
         missing.formUnion(items.lazy.map(\.libraryPath).filter { entries[$0] == nil })
     }
 

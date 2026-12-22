@@ -26,7 +26,8 @@ public enum ShowEvent: Equatable, Sendable {
     case command(OperatorCommand)
     case player(PlaybackID, PlayerEvent)
     case timerFired(TimerID)
-    /// `resumable`: newer copies of the interrupted and the last presented deck, which need not be in the show any more.
+    /// `resumable`: newer copies of decks that need not be in the show any more: on stage, interrupted, last presented.
+    /// Of two with one id the first counts, and an item of the show counts before both.
     case showEdited(Show, resumable: [Item] = [])
     case preloadFailed(ItemID, reason: String)
 }

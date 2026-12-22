@@ -204,14 +204,6 @@ private final class Trap: Sendable {
     var player: (any Player)? { state.playback.flatMap { stage.players[$0.id] } }
     var colour: Colour? { (player as? any StagePlayer)?.currentFrame().flatMap { Colour(middleOf: $0) } }
 
-    /// Closes, and waits for the saver: a save can still land after `close` (see `nothingIsWrittenAfterClose`), and
-    /// would make the folders again while they are removed.
-    func end() async {
-        let saver = session.stage.saver
-        await session.close()
-        _ = await saver?.flush()
-    }
-
     /// Returns when everything handed to the saver is written. Does not suspend the main actor, so nothing can
     /// happen on the stage between this and what follows it.
     func drain() {
@@ -261,7 +253,7 @@ private final class Trap: Sendable {
     }
 
     private func finish() async {
-        for run in runs { await run.end() }
+        for run in runs { await run.session.close() }
         runs = []
         #expect((try? FileManager.default.removeItem(at: folder)) != nil)
     }
@@ -289,7 +281,7 @@ private final class Trap: Sendable {
 
     /// Closes a run and removes its folders, so that many rounds do not pile up.
     func discard(_ run: Run) async {
-        await run.end()
+        await run.session.close()
         runs.removeAll { $0 === run }
         #expect((try? FileManager.default.removeItem(at: run.home)) != nil)
     }
@@ -570,7 +562,7 @@ private struct OnStage: Sendable, CustomTestStringConvertible {
 
             let home: URL
             if afterACleanClose {
-                await second.end()
+                await second.session.close()
                 home = second.home
             } else {
                 home = try bench.crash(second)
@@ -640,7 +632,7 @@ private struct OnStage: Sendable, CustomTestStringConvertible {
             first.session.send(.goLoop)
             await first.isShowing(stock.loopID, slide: 1)
             let show = first.state.show
-            await first.end()
+            await first.session.close()
 
             // The same folders: closing has let go of the library.
             let run = await restarted(bench, first.home)
@@ -659,7 +651,7 @@ private struct OnStage: Sendable, CustomTestStringConvertible {
         try await Bench.with { bench in
             let (first, stock) = try await stocked(bench)
             await first.play(stock.pdfID, to: 3)
-            await first.end()
+            await first.session.close()
 
             let run = await restarted(bench, first.home)
             #expect(run.state.phase == .loop)
@@ -668,8 +660,8 @@ private struct OnStage: Sendable, CustomTestStringConvertible {
         }
     }
 
-    /// A player or a timer may speak while `close` waits for the last save. What that changes is written after
-    /// `close` has returned, when the file may be another copy's.
+    /// A player or a timer may speak while `close` waits for the last save. When `close` has returned, the file may be
+    /// another copy's.
     @Test func nothingIsWrittenAfterClose() async throws {
         try await Bench.with { bench in
             let (run, stock) = try await stocked(bench)
@@ -694,9 +686,7 @@ private struct OnStage: Sendable, CustomTestStringConvertible {
             run.disk.release()
             _ = await saver.flush()
             let later = try Data(contentsOf: run.showFile)
-            withKnownIssue("close returns with a later state still on its way to the file") {
-                #expect(later == atClose)
-            }
+            #expect(later == atClose)
         }
     }
 
@@ -848,7 +838,7 @@ private struct OnStage: Sendable, CustomTestStringConvertible {
     }
 
     /// The crash comes inside a save: the new file is written and not yet renamed over the old one.
-    @Test(arguments: [false, true]) func aWriteCutShortLeavesAFileThatIsIgnored(isHalfWritten: Bool) async throws {
+    @Test(arguments: [false, true]) func aWriteCutShortLeavesAFileThatIsRemoved(isHalfWritten: Bool) async throws {
         try await Bench.with { bench in
             let (first, stock) = try await stocked(bench)
             await first.play(stock.pdfID, to: 3)
@@ -875,11 +865,8 @@ private struct OnStage: Sendable, CustomTestStringConvertible {
             await run.settled()
             run.drain()
             #expect(run.isSaved)
-            await run.end()
-            #expect(names(home).contains("show.json"))
-            withKnownIssue("nothing removes a show.json.new-<UUID> file that a crash left behind") {
-                #expect(names(home) == ["Library", "show.json"])
-            }
+            await run.session.close()
+            #expect(names(home) == ["Library", "show.json"])
         }
     }
 
@@ -1046,13 +1033,10 @@ private struct OnStage: Sendable, CustomTestStringConvertible {
 
             run.drain()
             #expect(run.owesNothing)
-            await run.end()
+            await run.session.close()
             #expect(Self.files(under: run.libraryRoot) == libraryFiles)
             let beside = names(run.home)
-            #expect(beside.filter { !$0.hasPrefix("show.json.new-") } == ["Library", "show.json"])
-            withKnownIssue("nothing removes the file of a save that a crash cut short: one is left for each") {
-                #expect(beside == ["Library", "show.json"])
-            }
+            #expect(beside == ["Library", "show.json"])
         }
     }
 

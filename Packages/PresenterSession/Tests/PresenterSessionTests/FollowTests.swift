@@ -19,9 +19,18 @@ private func prepared(_ titles: String...) async throws -> Prepared {
     return Prepared(folder: folder, entries: entries)
 }
 
+/// The lock is let go, at once or as soon as the closing that was left behind has ended.
+private func opensAgain(_ root: URL) async {
+    for _ in 0..<5000 {
+        if let library = try? await Library.open(root: root) { return await library.close() }
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+    Issue.record("the library cannot be opened again")
+}
+
 private let neverOpens: Rig.Open = { _ async throws(LibraryError) in throw .damaged }
 
-@MainActor @Suite(.timeLimit(.minutes(1))) struct FollowTests {
+@MainActor @Suite(.timeLimit(.minutes(1)), .cleansUp) struct FollowTests {
     // MARK: Changes
 
     @Test func aCheckThatEndsGivesOneEditAndItsProgressNone() async throws {
@@ -175,9 +184,11 @@ private let neverOpens: Rig.Open = { _ async throws(LibraryError) in throw .dama
         _ = await (first, second)
         #expect(rig.calls.count { $0 == "open" } == 2)
         #expect(rig.session.status.library == .open)
-        #expect(rig.session.status.isSaving)
         #expect(rig.session.state.show.queue[0].preflight == ShowSession.missingEntry)
-        await eventually("saved without a further change") { rig.saved.values.last == rig.session.state }
+        await eventually("saved without a further change") {
+            rig.session.status.isSaving && rig.saved.values.last == rig.session.state
+        }
+        #expect(rig.session.status.otherShow == nil) // the file was as it had been read
         await eventually("checks resumed") { rig.calls.contains("resume") }
         await rig.session.openLibrary()
         #expect(rig.calls.count { $0 == "open" } == 2)
@@ -258,7 +269,7 @@ private let neverOpens: Rig.Open = { _ async throws(LibraryError) in throw .dama
         weak var session: ShowSession?
         var last: ShowState?
         do {
-            let rig = try Rig(.after([.command(.goLoop), nil]), in: folder)
+            let rig = try Rig(.after([.command(.goLoop), nil]), in: folder, isHeld: false)
             session = rig.session
             await rig.session.launch()
             rig.session.send(.goNextInQueue)
@@ -282,14 +293,16 @@ private let neverOpens: Rig.Open = { _ async throws(LibraryError) in throw .dama
         let rig = try Rig(.after([.command(.goLoop), nil]), willWrite: { gate.block() })
         await rig.session.launch()
         await eventually("the save hangs") { !gate.wasOnMainThread.values.isEmpty }
+        let saver = try #require(rig.session.stage.saver)
         let close = Task { await rig.session.close() }
         await eventually("its time runs") { rig.clock.pending == [2] }
         rig.clock.pass(2)
         await close.value
-        #expect(rig.logs("closed: saved=false"))
+        #expect(rig.logs("closed: time is up"))
         #expect(rig.saved.values.isEmpty) // it hangs still
-        try await Library.open(root: rig.places.libraryRoot).close()
+        await opensAgain(rig.places.libraryRoot)
         gate.open()
+        _ = await saver.flush() // what was left behind lands now, and must not do so while the folder is removed
     }
 
     @Test func aLibraryThatComesAfterTheEndIsReleased() async throws {
@@ -311,5 +324,263 @@ private let neverOpens: Rig.Open = { _ async throws(LibraryError) in throw .dama
         #expect(opened.values == [true])
         #expect(rig.session.library == nil)
         try await Library.open(root: rig.places.libraryRoot).close()
+    }
+
+    @Test func aSecondCloseReturnsWithTheFirst() async throws {
+        let gate = Gate(), returned = Record<Int>()
+        let rig = try Rig(.after([.command(.goLoop), nil]), willWrite: { gate.block() })
+        await rig.session.launch()
+        await eventually("the save hangs") { !gate.wasOnMainThread.values.isEmpty }
+        let closes = [1, 2].map { number in Task { await rig.session.close(); returned.add(number) } }
+        await eventually("closing") { rig.clock.pending == [2] }
+        try await Task.sleep(for: .milliseconds(20)) // both have been called by now
+        #expect(returned.values.isEmpty)
+        gate.open()
+        for close in closes { await close.value }
+        #expect(rig.logs("closed: saved=true"))
+        #expect(rig.journal.values.count { $0.hasPrefix("log: closed") } == 1)
+    }
+
+    /// The library's queue is held by a file call. The next launch finds it in use until that call ends.
+    @Test func aHungLibraryDoesNotHoldTheEnd() async throws {
+        let rig = try Rig(.after([.command(.goLoop), nil], in: Show(loop: .L)))
+        await rig.session.launch()
+        await eventually("saved") { rig.saved.values.last == rig.session.state }
+        let library = try #require(rig.session.library), gate = Gate()
+        let hold = Task { await library.hold(gate) }
+        await eventually("the library hangs") { !gate.wasOnMainThread.values.isEmpty }
+        let close = Task { await rig.session.close() }
+        await eventually("its time runs") { rig.clock.pending == [2] }
+        rig.clock.pass(2)
+        await close.value
+        #expect(rig.logs("closed: time is up"))
+
+        let during = try Rig(in: rig.folder) // while it hangs
+        await during.launchWhileInUse()
+        #expect(during.session.status.library == .failed(.inUse) && !during.session.status.isSaving)
+        #expect(during.session.state.phase == .loop)
+        gate.open()
+        await hold.value
+        await eventually("the attempt has ended") { !during.session.isOpening }
+        await eventually("released") {
+            if during.session.library == nil, !during.session.isOpening { Task { await during.session.openLibrary() } }
+            if during.clock.pending.contains(0.25) { during.clock.pass(0.25) }
+            return during.session.library != nil
+        }
+        await eventually("saving") { during.session.status.isSaving }
+        await during.session.close()
+
+        let after = try Rig(in: rig.folder)
+        await after.session.launch()
+        #expect(after.session.status.library == .open && after.session.status.isSaving)
+        #expect(after.session.state.phase == .loop)
+        await after.session.close()
+    }
+
+    // MARK: Two copies
+
+    enum Meanwhile: CaseIterable, Sendable { case edited, editedInBoth, gone, damaged }
+
+    /// The first copy goes on after the second has read the show, and ends. Then "Try again" in the second.
+    @Test(arguments: Meanwhile.allCases) func aSecondCopyNeverLosesTheShowOfTheFirst(_ meanwhile: Meanwhile) async throws {
+        let first = try Rig(.after([.command(.goLoop), nil], in: Show(loop: .L)))
+        await first.session.launch()
+        await eventually("saved") { first.saved.values.last == first.session.state }
+        let second = try Rig(in: first.folder)
+        await second.launchWhileInUse()
+        #expect(second.session.state.show.queue.isEmpty)
+
+        first.session.edit { $0.queue = [.A, .B] }
+        let shown = first.session.state.show
+        await first.session.close()
+        let file = first.folder.showFile
+        if meanwhile == .gone { try FileManager.default.removeItem(at: file) }
+        if meanwhile == .damaged { try Data("no".utf8).write(to: file) }
+        let left = try? Data(contentsOf: file)
+        if meanwhile == .editedInBoth { second.session.edit { $0.queue = [.S] } }
+        let own = second.session.state.show, playback = second.session.state.playback?.id
+        #expect(second.session.status.otherShow == nil)
+
+        await eventually("the attempt has ended") { !second.session.isOpening }
+        await second.session.openLibrary()
+        await eventually("saved") { second.session.status.isSaving && second.saved.values.last == second.session.state }
+        #expect(second.session.state.playback?.id == playback) // the stage goes on
+        let beside = try first.folder.names().filter { $0.hasPrefix("show.json.") }
+        switch meanwhile {
+        case .edited:
+            #expect(second.session.state.show.queue.map(\.id) == shown.queue.map(\.id))
+            #expect(second.session.status.otherShow == .taken)
+            #expect(beside.isEmpty)
+        case .editedInBoth:
+            guard case .keptAside(let aside) = second.session.status.otherShow else {
+                Issue.record("not kept aside")
+                break
+            }
+            #expect(try Data(contentsOf: aside) == left)
+            #expect(beside == [aside.lastPathComponent])
+            #expect(second.session.state.show.queue.map(\.id) == own.queue.map(\.id))
+        case .gone:
+            #expect(second.session.state.show.loop?.id == own.loop?.id)
+            #expect(second.session.status.otherShow == nil && beside.isEmpty)
+        case .damaged:
+            guard case .unreadable(.corrupt, let aside?) = second.session.status.show else {
+                Issue.record("not moved aside")
+                break
+            }
+            #expect(try Data(contentsOf: aside) == left)
+            #expect(second.session.state.show.loop?.id == own.loop?.id)
+        }
+        #expect(try ShowSnapshot.decode(Data(contentsOf: file)).state.show == second.session.state.show)
+        await second.session.close()
+    }
+
+    /// Without a copy of the other show nothing is saved, and it is tried again.
+    @Test func aShowThatCannotBeKeptAsideIsNotWrittenOver() async throws {
+        let first = try Rig(.after([.command(.goLoop), nil], in: Show(loop: .L)))
+        await first.session.launch()
+        await eventually("saved") { first.saved.values.last == first.session.state }
+        let second = try Rig(in: first.folder)
+        await second.launchWhileInUse()
+        first.session.edit { $0.queue = [.A] }
+        await first.session.close()
+        second.session.edit { $0.queue = [.B] }
+        let left = try Data(contentsOf: first.folder.showFile)
+        let path = first.folder.url.path(percentEncoded: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path) }
+
+        await eventually("the attempt has ended") { !second.session.isOpening }
+        await second.session.openLibrary()
+        await eventually("waits") { second.clock.pending == [5] && second.logs("cannot be kept aside") }
+        #expect(!second.session.status.isSaving && second.saved.values.isEmpty)
+        #expect(try Data(contentsOf: first.folder.showFile) == left)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
+        second.clock.pass(5)
+        await eventually("saved") { second.session.status.isSaving && second.saved.values.last == second.session.state }
+        guard case .keptAside(let aside) = second.session.status.otherShow else {
+            Issue.record("not kept aside")
+            return
+        }
+        #expect(try Data(contentsOf: aside) == left)
+        await second.session.close()
+    }
+
+    /// This copy saved over a damaged library, then another copy had it: the file is no longer known.
+    @Test func aFileLostToAnotherCopyIsKeptAsideToo() async throws {
+        let answers = Record<Int>()
+        let rig = try Rig(.after([.command(.goLoop), nil], in: Show(loop: .L)), open: { root async throws(LibraryError) in
+            answers.add(1)
+            switch answers.values.count {
+            case 1: throw .damaged
+            case 2: throw .inUse
+            default: return try await Library.open(root: root)
+            }
+        })
+        await rig.session.launch()
+        await eventually("saved") { rig.saved.values.last == rig.session.state }
+        let retry = Task { await rig.session.openLibrary() }
+        await eventually("asks again") { rig.clock.pending == [0.25, 5] }
+        rig.clock.pass(5)
+        await retry.value
+        #expect(rig.session.status.library == .failed(.inUse))
+        let other = ShowState.after([.command(.goLoop), nil], in: Show(loop: .L, queue: [.A, .B]))
+        try ShowFile(url: rig.folder.showFile).write(other)
+        let left = try Data(contentsOf: rig.folder.showFile)
+        rig.clock.pass(0.25)
+        await eventually("the attempt has ended") { !rig.session.isOpening }
+        await rig.session.openLibrary()
+        await eventually("saving") { rig.session.status.isSaving }
+        guard case .keptAside(let aside) = rig.session.status.otherShow else {
+            Issue.record("not kept aside")
+            return
+        }
+        #expect(try Data(contentsOf: aside) == left)
+        await rig.session.close()
+    }
+
+    @Test func leftoversOfASaveAreRemovedByWhoeverHasTheLibraryOnly() async throws {
+        let folder = try TemporaryFolder()
+        let id = UUID().uuidString
+        let kept = ["show.json.new-", "show.json.new-1", "show.json.new-\(UUID().uuidString.lowercased())", "show.json.new-\(id)x",
+                    "other.json.new-\(id)", "show.json.unreadable-1-\(id)"]
+        let leftover = "show.json.new-\(id)"
+        for name in kept + [leftover] { try Data("half".utf8).write(to: folder.url.appendingPathComponent(name)) }
+
+        let other = try await Library.open(root: Rig.places(in: folder).libraryRoot)
+        let second = try Rig(in: folder)
+        await second.launchWhileInUse()
+        #expect(try folder.names() == (kept + [leftover, "Library"]).sorted()) // it may be the other's save
+        await second.session.close()
+        await other.close()
+
+        let damaged = try Rig(in: folder, open: neverOpens)
+        await damaged.session.launch()
+        #expect(try folder.names().contains(leftover)) // nobody knows whose it is
+        await damaged.session.close()
+
+        let rig = try Rig(in: folder)
+        await rig.session.launch()
+        #expect(try folder.names() == (kept + ["Library"]).sorted())
+        await rig.session.close()
+    }
+
+    // MARK: Copies of decks outside the show
+
+    @Test(arguments: [false, true]) func aDeckRemovedWhileOnStageIsRefreshed(byARestart: Bool) async throws {
+        let place = try await prepared("A")
+        let entry = place.entries[0]
+        let show = Show(loop: .L, queue: [entry.makeItem()])
+        let rig = try Rig(ShowState(show: show), in: place.folder)
+        await rig.session.launch()
+        let library = try #require(rig.session.library)
+        rig.session.send(.goNextInQueue)
+        rig.session.edit { $0.queue = [] }
+        let playback = try #require(rig.session.state.playback), made = rig.factory.asked.count
+        try await library.setPDFNotes(.right, for: entry.id)
+        await eventually("refreshed") { rig.session.state.playback?.item.pdfNotes == .right }
+        #expect(rig.session.state.playback?.id == playback.id) // the same player, on the same stage
+        #expect(rig.session.state.playback?.isOutdated == true)
+        #expect(rig.factory.asked.count == made)
+
+        var run = rig
+        if byARestart {
+            // As an earlier version could have left it: the copy on stage is still the old one.
+            await rig.session.close()
+            var old = ShowState.after([.command(.goNextInQueue), nil], in: show)
+            old = ShowReducer.reduce(old, .showEdited(Show(loop: .L))).state
+            run = try Rig(old, in: place.folder)
+            await run.session.launch()
+        } else {
+            run.session.send(.goLoop)
+        }
+        run.session.send(.returnTo(playback.item.id, slide: 1))
+        #expect(run.factory.asked.last { $0.id == playback.item.id }?.pdfNotes == .right)
+        #expect(run.session.state.phase == .presenting)
+        #expect(run.session.state.playback?.isOutdated == false)
+        await run.session.close()
+    }
+
+    /// The interrupted deck and the last presented one are two versions of one deck: the newer one counts.
+    @Test func theOfferKeepsTheNewerSettingsOfTheDeck() async throws {
+        let place = try await prepared("A")
+        var old = place.entries[0].makeItem()
+        old.safeMode = nil // so that both copies are out of date
+        var held = old
+        held.endPolicy = .hold
+        var state = ShowState.after([.command(.goNextInQueue), nil, .command(.goLoop), nil], in: Show(loop: .L, queue: [old]))
+        for event in [ShowEvent.showEdited(Show(loop: .L, queue: [held])), .command(.goItem(old.id)), .showEdited(Show(loop: .L))] {
+            state = ShowReducer.reduce(state, event).state
+        }
+        try #require(state.lastPresented?.item == old && state.playback?.item == held)
+
+        let rig = try Rig(state, in: place.folder)
+        await rig.session.launch()
+        #expect(rig.session.offer?.item.endPolicy == .hold)
+        #expect(rig.session.offer?.item.safeMode == place.entries[0].safeMode)
+        rig.session.send(.dismissResume)
+        let last = rig.session.state.lastPresented
+        #expect(last?.item.endPolicy == .hold && last?.slide == 1)
+        #expect(last?.item.safeMode == place.entries[0].safeMode)
+        await rig.session.close()
     }
 }

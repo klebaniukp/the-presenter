@@ -504,6 +504,40 @@ func unusableDurationsNormalised(name: String, guardSeconds: Double, timeout: Do
 
 // MARK: - Decks to go back to
 
+private let heldA = Item.A.changed { $0.endPolicy = .hold }
+
+/// A deck removed while it is on: its copy is refreshed, the player on stage is not touched.
+@Test func deckOnStageOutsideTheShowIsRefreshed() {
+    let removed = Show.fixture.queued(.B)
+    let before = presenting(.C).after(.showEdited(removed))
+    let event = ShowEvent.showEdited(removed, resumable: [.C.noted])
+    let step = before.step(event)
+    #expect(step.effects == [.persist, .log(LogEntry(event: event, from: .presenting, to: .presenting, outcome: .handled))])
+    var expected = before.playback
+    expected?.item = .C.noted
+    #expect(step.state.playback == expected) // with what the player was made from as before
+    #expect(step.state.playback?.isOutdated == true)
+    let left = step.state.after(.command(.goLoop))
+    #expect(left.lastPresented == ResumePoint(item: .C.noted, slide: 4))
+    #expect(left.started().after(.command(.returnTo(Item.C.id, slide: 4))).playback?.item == .C.noted)
+}
+
+/// Nobody has seen a starting player, so it starts again, as for a deck in the show.
+@Test func startingDeckOutsideTheShowStartsFromTheNewCopy() {
+    let removed = Show.fixture.queued(.B)
+    let before = Column.L.state.after(.command(.goItem(Item.C.id))).after(.showEdited(removed))
+    let after = before.after(.showEdited(removed, resumable: [.C.noted]))
+    #expect(after.playback?.item == .C.noted && after.playback?.isOutdated == false)
+    #expect(after.playback?.id != before.playback?.id && after.phase == .transitioning)
+}
+
+/// The show's own copy counts before one that is sent beside it.
+@Test func theItemOfTheShowCountsBeforeACopy() {
+    let show = Show.fixture.queued(.C.changed { $0.endPolicy = .hold })
+    let after = presenting(.C).after(.showEdited(show, resumable: [.C.noted]))
+    #expect(after.playback?.item == show.queue[0])
+}
+
 @Test(arguments: [
     ("both are of that deck", Item.A, .A, [.A.newSafe], .A.newSafe, .A.newSafe),
     ("only the interrupted one", .A, .B, [.A.newSafe], .A.newSafe, .B),
@@ -511,6 +545,8 @@ func unusableDurationsNormalised(name: String, guardSeconds: Double, timeout: Do
     ("one each", .A, .B, [.B.newSafe, .A.noSafe], .A.noSafe, .B.newSafe),
     ("of another deck", .A, .A, [.C.newSafe], .A, .A),
     ("none", .A, .B, [], .A, .B),
+    ("two versions of one deck", heldA, .A, [heldA.newSafe], heldA.newSafe, heldA.newSafe),
+    ("two versions sent: the first counts", heldA, .A, [heldA.newSafe, .A.newSafe], heldA.newSafe, heldA.newSafe),
     ("nothing pending", nil, .A, [.A.newSafe], nil, .A.newSafe),
     ("nothing to go back to", nil, nil, [.A.newSafe], nil, nil),
 ] as [(String, Item?, Item?, [Item], Item?, Item?)])
