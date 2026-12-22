@@ -93,7 +93,12 @@ public actor Library {
         generations.withLock { $0 = Dictionary(known) { first, _ in first } }
     }
 
-    deinit { for subscriber in subscribers.values { subscriber.finish() } }
+    // The lock first: whoever sees the end of a stream may open the library again at once. Work that is going on holds the
+    // library, so there is none.
+    deinit {
+        store.release()
+        for subscriber in subscribers.values { subscriber.finish() }
+    }
 
     /// Cancels what is going on, waits at most `closeSeconds` for it to end, and lets go of the lock. A check that was
     /// going on is `waiting` when the library is opened again. Afterwards nothing can be changed.

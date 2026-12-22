@@ -162,17 +162,6 @@ private func refreshed(_ item: Item) -> Item {
     return copy
 }
 
-private extension Show {
-    /// The same show with the item of that id replaced, wherever it is.
-    func replacing(_ item: Item) -> Show {
-        changed {
-            $0.queue = $0.queue.map { $0.id == item.id ? item : $0 }
-            if $0.loop?.id == item.id { $0.loop = item }
-            if $0.situational?.id == item.id { $0.situational = item }
-        }
-    }
-}
-
 @Test(arguments: [
     (Column.L, Item.L), (.S, .S), (.T, .A), (.TL, .L), (.P, .A), (.G, .A), (.X, .A), (.BP, .A), (.BT, .A), (.FP, .A),
 ])
