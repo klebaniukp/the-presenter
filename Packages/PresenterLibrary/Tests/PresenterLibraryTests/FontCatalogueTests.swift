@@ -114,3 +114,63 @@ enum TestFontFile {
     try FileManager.default.removeItem(at: folder)
     #expect(fonts.has("Presenter Test Face"))
 }
+
+/// Two folders stand in for the user's fonts and PowerPoint's. Nothing that is installed on the Mac is read.
+@Test func aFontSaysWhereItComesFrom() throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let user = folder.appendingPathComponent("user", isDirectory: true)
+    let powerPoint = folder.appendingPathComponent("powerpoint", isDirectory: true)
+    for made in [user, powerPoint] {
+        try FileManager.default.createDirectory(at: made, withIntermediateDirectories: false)
+    }
+    try TestFontFile.write(family: "Presenter User Face", style: "Light", in: user)
+    try TestFontFile.write(family: "Presenter Office Face", style: "Light", in: powerPoint)
+    for made in [user, powerPoint] {
+        try TestFontFile.write(family: "Presenter Shared Face", style: "Light", in: made)
+    }
+
+    let fonts = FontCatalogue(folders: [user, powerPoint], userFonts: user, readsInstalled: false)
+    #expect(fonts.sources(of: "Presenter User Face") == [.user])
+    #expect(fonts.sources(of: "presenter office face LIGHT") == [.powerPoint])
+    #expect(fonts.sources(of: "Presenter Shared Face") == [.user, .powerPoint])
+    #expect(fonts.sources(of: "Presenter Test Face").isEmpty)
+    #expect(fonts.has("Presenter User Face"))
+    // macOS has it, and it was not asked.
+    #expect(fonts.sources(of: "Helvetica").isEmpty)
+    #expect(!fonts.has("Helvetica"))
+}
+
+/// The link is one level above the font folder: a folder that is a link itself is not listed.
+@Test(arguments: [true, false])
+func theSourceFollowsSymbolicLinks(isTheUsersFolderTheLink: Bool) throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let real = folder.appendingPathComponent("real/Fonts", isDirectory: true)
+    let link = folder.appendingPathComponent("link", isDirectory: true)
+    try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder.appendingPathComponent("real"))
+    try TestFontFile.write(family: "Presenter User Face", style: "Light", in: real)
+    let linked = link.appendingPathComponent("Fonts", isDirectory: true)
+
+    let fonts = FontCatalogue(folders: [isTheUsersFolderTheLink ? real : linked],
+                              userFonts: isTheUsersFolderTheLink ? linked : real, readsInstalled: false)
+    #expect(fonts.sources(of: "Presenter User Face") == [.user])
+}
+
+@Test func theSourceIsToldByThePathOfTheFile() throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let user = folder.appendingPathComponent("user", isDirectory: true)
+    let fonts = FontCatalogue(folders: [folder.appendingPathComponent("office", isDirectory: true)],
+                              userFonts: user, readsInstalled: false)
+    let expected: [(String, FontSource)] = [
+        ("\(user.path)/a.ttf", .user), ("\(user.path)/deeper/a.ttf", .user), ("/Library/Fonts/a.ttf", .computer),
+        ("/System/Library/Fonts/a.ttf", .system), ("\(folder.path)/office/a.ttf", .powerPoint),
+        ("\(folder.path)/office-more/a.ttf", .other), ("\(folder.path)/a.ttf", .other),
+    ]
+    for (path, source) in expected {
+        #expect(fonts.source(of: URL(fileURLWithPath: path)) == source, "\(path)")
+    }
+    #expect(fonts.source(of: nil) == .other)
+}

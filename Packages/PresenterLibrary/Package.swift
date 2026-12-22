@@ -8,6 +8,9 @@ let package = Package(
     dependencies: [.package(path: "../PresenterCore"), .package(path: "../PresenterPlayers")],
     targets: [
         .target(name: "PresenterLibrary", dependencies: ["PresenterCore", "PresenterPlayers"]),
-        .testTarget(name: "PresenterLibraryTests", dependencies: ["PresenterLibrary"]),
+        // The `presenter-fonts` tool for a show computer: its logic, and the program that only builds the real context.
+        .target(name: "ShowSetup", dependencies: ["PresenterLibrary"]),
+        .executableTarget(name: "presenter-fonts", dependencies: ["ShowSetup"]),
+        .testTarget(name: "PresenterLibraryTests", dependencies: ["PresenterLibrary", "ShowSetup"]),
     ]
 )

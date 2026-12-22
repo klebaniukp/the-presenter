@@ -2,6 +2,15 @@ import CoreText
 import Foundation
 import os
 
+/// Where a font comes from, in the order in which they are listed.
+package enum FontSource: Int, CaseIterable, Sendable {
+    case system // of macOS
+    case computer // /Library/Fonts: installed for all users
+    case user // installed for this user
+    case powerPoint // inside PowerPoint: macOS does not know it
+    case other // somewhere else, or CoreText names no file
+}
+
 /// The fonts a deck can count on: those macOS has and those in `folders`, which are only read and never registered.
 /// A folder that is not there brings nothing.
 ///
@@ -13,47 +22,85 @@ import os
 /// macOS does not list all of its own fonts (Courier and Times are missing), so its font folder is read too.
 /// CoreText's call that matches one name would find those, but it is not used: for a font that macOS only offers as
 /// a download it did not return (seen with "Osaka"), and a name from a deck must not start a download.
-final class FontCatalogue: Sendable {
+///
+/// A name keeps every place that it was found in, told by the path of the font's file. The given `folders` count as
+/// PowerPoint's, unless they lie in one of the other places.
+package final class FontCatalogue: Sendable {
     /// What PowerPoint brings: Calibri and Aptos are there, and macOS does not know them.
-    static let powerPointFolder = URL(
+    package static let powerPointFolder = URL(
         fileURLWithPath: "/Applications/Microsoft PowerPoint.app/Contents/Resources/DFonts", isDirectory: true)
     private static let systemFolder = URL(fileURLWithPath: "/System/Library/Fonts", isDirectory: true)
+    /// Of the account, not of `$HOME`.
+    package static let userFolder = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Fonts", isDirectory: true)
     /// For the app: one reading in a run.
     static let shared = FontCatalogue(folders: [powerPointFolder])
 
     private let folders: [URL]
-    private let names = OSAllocatedUnfairLock<Set<String>?>(initialState: nil)
+    private let readsInstalled: Bool
+    /// The folder of each source, resolved and ending in "/". The first that a file lies in is its source.
+    private let places: [(path: String, source: FontSource)]
+    private let names = OSAllocatedUnfairLock<[String: Set<FontSource>]?>(initialState: nil)
 
-    init(folders: [URL]) { self.folders = folders }
+    /// `userFonts` only says which files are the user's: what is installed there, CoreText lists. With
+    /// `readsInstalled` false only `folders` are read, neither CoreText's list nor the system's folder.
+    package init(folders: [URL], userFonts: URL = FontCatalogue.userFolder, readsInstalled: Bool = true) {
+        self.folders = folders
+        self.readsInstalled = readsInstalled
+        let known: [(URL, FontSource)] = [
+            (userFonts, .user), (URL(fileURLWithPath: "/Library/Fonts", isDirectory: true), .computer),
+            (URL(fileURLWithPath: "/System", isDirectory: true), .system),
+        ] + folders.map { ($0, .powerPoint) }
+        places = known.map { (Self.resolved($0.0) + "/", $0.1) }
+    }
 
-    func has(_ name: String) -> Bool {
+    func has(_ name: String) -> Bool { !sources(of: name).isEmpty }
+
+    /// Where the font is found; empty if it is missing.
+    package func sources(of name: String) -> Set<FontSource> {
         let key = Self.key(name)
-        return names.withLock { [folders] names in
-            let known = names ?? Self.read(folders)
+        return names.withLock { names in
+            let known = names ?? read()
             names = known
-            return known.contains(key)
+            return known[key] ?? []
         }
     }
 
     /// Equal for two names that differ only in case.
-    static func key(_ name: String) -> String { name.folding(options: .caseInsensitive, locale: nil) }
+    package static func key(_ name: String) -> String { name.folding(options: .caseInsensitive, locale: nil) }
 
-    private static func read(_ folders: [URL]) -> Set<String> {
-        let installed = CTFontCollectionCreateFromAvailableFonts(nil)
-        var descriptors = CTFontCollectionCreateMatchingFontDescriptors(installed) as? [CTFontDescriptor] ?? []
-        for folder in [systemFolder] + folders {
+    /// The source of the font in `file`, with symbolic links followed.
+    func source(of file: URL?) -> FontSource {
+        guard let file else { return .other }
+        let path = Self.resolved(file)
+        return places.first { path.hasPrefix($0.path) }?.source ?? .other
+    }
+
+    private static func resolved(_ url: URL) -> String { url.resolvingSymlinksInPath().path }
+
+    private func read() -> [String: Set<FontSource>] {
+        var descriptors: [CTFontDescriptor] = []
+        if readsInstalled {
+            let installed = CTFontCollectionCreateFromAvailableFonts(nil)
+            descriptors = CTFontCollectionCreateMatchingFontDescriptors(installed) as? [CTFontDescriptor] ?? []
+        }
+        for folder in (readsInstalled ? [Self.systemFolder] : []) + folders {
             let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
             for file in files ?? [] {
                 descriptors += CTFontManagerCreateFontDescriptorsFromURL(file as CFURL) as? [CTFontDescriptor] ?? []
             }
         }
-        var names: Set<String> = []
+        var names: [String: Set<FontSource>] = [:]
+        var sourceOfFile: [URL: FontSource] = [:] // a file holds many faces
         for descriptor in descriptors {
+            let file = CTFontDescriptorCopyAttribute(descriptor, kCTFontURLAttribute) as? URL
+            let source = file.flatMap { sourceOfFile[$0] } ?? source(of: file)
+            if let file { sourceOfFile[file] = source }
             for attribute in [kCTFontFamilyNameAttribute, kCTFontDisplayNameAttribute] {
                 guard let name = CTFontDescriptorCopyAttribute(descriptor, attribute) as? String else { continue }
-                names.insert(key(name))
+                names[Self.key(name), default: []].insert(source)
             }
-            for name in namesInEveryLanguage(of: descriptor) { names.insert(key(name)) }
+            for name in Self.namesInEveryLanguage(of: descriptor) { names[Self.key(name), default: []].insert(source) }
         }
         return names
     }

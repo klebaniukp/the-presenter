@@ -50,7 +50,7 @@ struct LibraryPaths: Sendable {
 }
 
 /// The title the operator sees. It never becomes part of a path.
-enum LibraryTitle {
+package enum LibraryTitle {
     static let untitled = "Untitled"
 
     /// The name of the source without its extension, cleaned. A folder of images keeps its whole name: a dot in it
@@ -61,7 +61,7 @@ enum LibraryTitle {
 
     /// Without control and bidirectional-override characters, in NFC, without space at the ends, at most
     /// `limit` characters; "Untitled" if nothing is left.
-    static func cleaned(_ title: String, limit: Int = LibraryLimits().titleCharacters) -> String {
+    package static func cleaned(_ title: String, limit: Int = LibraryLimits().titleCharacters) -> String {
         var scalars = String.UnicodeScalarView()
         scalars.append(contentsOf: title.unicodeScalars.lazy.filter { !isRemoved($0) })
         let normal = String(scalars).precomposedStringWithCanonicalMapping
