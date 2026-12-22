@@ -274,7 +274,7 @@ func lateEventsAreDropped(event: PlayerEvent, leaving: Leaving) {
 
 // MARK: Preload
 
-enum Harmless: CaseIterable, Sendable { case unchanged, title, endPolicy }
+enum Harmless: CaseIterable, Sendable { case unchanged, title, endPolicy, safeAssets }
 
 @MainActor @Test(arguments: Harmless.allCases)
 func matchingPreloadIsReused(edit: Harmless) async {
@@ -287,6 +287,7 @@ func matchingPreloadIsReused(edit: Harmless) async {
     case .unchanged: break
     case .title: item.title = "new title"
     case .endPolicy: item.endPolicy = .hold
+    case .safeAssets: item = item.newSafe
     }
     rig.start(item)
     #expect(rig.journal.calls == ["make C primary", "preload C1", "attach C1 1", "start C1 1"])
@@ -399,6 +400,76 @@ func startDuringARunningPreload(error: PlayerError?, wasRunning: Bool) async {
     #expect(!rig.journal.calls.contains("stop A1"))
     player.send(.started(Position(slide: 1)))
     #expect(rig.probe.sent == [.player(PlaybackID(1), .started(Position(slide: 1)))])
+}
+
+/// B on stage and C waiting, then speaker notes are marked on C. The journal starts at that edit.
+@MainActor private func notesMarkedWhileWaiting() async -> Rig {
+    let rig = Rig(show: .fixture)
+    rig.controller.send(.command(.goItem(Item.B.id)))
+    rig.factory.players[0].send(.started(Position(slide: 1, count: 10)))
+    await eventually { rig.journal.calls.contains("preload C1") }
+    rig.factory.players[1].finishPreload()
+    rig.journal.calls = []
+    rig.controller.send(.showEdited(Show.fixture.replacing(.C.noted)))
+    await eventually { rig.journal.calls.contains("preload C2") }
+    return rig
+}
+
+@MainActor @Test func editedItemIsPreparedAgainAndThenUsed() async {
+    let rig = await notesMarkedWhileWaiting()
+    #expect(rig.journal.calls == ["stop C1", "make C primary", "preload C2"])
+    rig.factory.players[2].finishPreload()
+    rig.journal.calls = []
+    rig.controller.send(.command(.goItem(Item.C.id)))
+    #expect(rig.journal.calls == ["curtain", "stop B1", "detach 1", "attach C2 2", "start C2 1"])
+}
+
+/// The old version is not kept as a backup: the operator is told once, and the start tries the new one cold.
+@MainActor @Test func editedItemThatWillNotOpen() async {
+    let rig = await notesMarkedWhileWaiting()
+    rig.factory.players[2].finishPreload(.unreadable)
+    await eventually { !rig.output.notices.isEmpty }
+    #expect(rig.journal.calls == ["stop C1", "make C primary", "preload C2", "stop C2"])
+    #expect(rig.output.notices == [.preloadFailed(Item.C.id, reason: "file cannot be read")])
+    rig.journal.calls = []
+    rig.controller.send(.command(.goItem(Item.C.id)))
+    #expect(rig.journal.calls == ["curtain", "stop B1", "detach 1", "make C primary", "attach C3 2", "start C3 1"])
+    #expect(rig.output.notices.count == 1)
+}
+
+/// The old player is off before the new one is made, and nothing it still says is sent on.
+@MainActor @Test func editedItemStartsAgainWhileStarting() async {
+    let rig = Rig(show: .fixture)
+    rig.controller.send(.command(.goItem(Item.A.id)))
+    rig.journal.calls = []
+    rig.controller.send(.showEdited(Show.fixture.replacing(.A.moved)))
+    #expect(rig.journal.calls == ["curtain", "stop A1", "detach 1", "make A primary", "attach A2 2", "start A2 1"])
+
+    let events = rig.output.loggedEvents
+    for event in playerEvents { rig.factory.players[0].send(event) }
+    #expect(rig.output.loggedEvents == events)
+
+    rig.journal.calls = []
+    rig.factory.players[1].send(.started(Position(slide: 1, count: 10)))
+    #expect(rig.journal.calls.first == "hideCurtain")
+    #expect(rig.controller.state.phase == .presenting)
+
+    // Both start timers were cancelled.
+    await eventually { rig.sleeper.pending == 2 }
+    rig.sleeper.wake()
+    await rig.settle { rig.output.loggedEvents }
+    #expect(rig.fired(rig.output.loggedEvents) == [])
+}
+
+@MainActor @Test func editedItemOnStageIsNotTouched() async {
+    let rig = Rig(show: .fixture)
+    rig.controller.send(.command(.goItem(Item.A.id)))
+    rig.factory.players[0].send(.started(Position(slide: 1, count: 10)))
+    await eventually { rig.journal.calls.contains("preload B1") }
+    rig.journal.calls = []
+    rig.controller.send(.showEdited(Show.fixture.replacing(.A.moved)))
+    #expect(rig.journal.calls == [])
+    #expect(rig.controller.state.playback?.isOutdated == true)
 }
 
 // MARK: No player for the item

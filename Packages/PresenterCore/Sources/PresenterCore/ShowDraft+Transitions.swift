@@ -17,12 +17,13 @@ extension ShowDraft {
         var start = max(1, slide)
         if mode == .safeMode, let count = item.safeMode?.slideCount { start = max(1, min(start, count)) }
         let id = PlaybackID(nextToken())
-        let playback = Playback(id: id, source: source, item: item, mode: mode, position: Position(slide: start))
+        let playback = Playback(id: id, source: source, item: item, mode: mode, position: Position(slide: start),
+                                loaded: item.playerInputs(for: mode))
         state.content = .transitioning(Transition(from: from, to: playback, anchorBefore: anchorBefore))
         if source == .item, state.show.queue.contains(where: { $0.id == item.id }) { state.queueAnchor = item.id }
         if let held = state.preload, held.itemID == item.id {
-            // Prepared from a file that has been replaced since: `start` must not use it.
-            if held.libraryPath != item.libraryPath { effects.append(.cancelPreload(held.itemID)) }
+            // Prepared from something the item no longer is: `start` must not use it.
+            if held.inputs != item.playerInputs(for: .primary) { effects.append(.cancelPreload(held.itemID)) }
             state.preload = nil
         }
         effects.append(.start(PlaybackRequest(id: id, item: item, mode: mode, slide: start, loops: source != .item)))

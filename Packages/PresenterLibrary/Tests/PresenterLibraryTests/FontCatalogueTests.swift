@@ -23,10 +23,17 @@ enum TestFontFile {
 
     /// Family `family`, display name "`family` `style`", and next to these English names those in `others`.
     static func write(family: String, style: String, others: [Name] = [], in folder: URL) throws {
+        try data(family: family, style: style, others: others)
+            .write(to: folder.appendingPathComponent("\(UUID().uuidString).ttf"))
+    }
+
+    /// The content of such a file. `postScript` is its PostScript name; by default one of its own for each face.
+    static func data(family: String, style: String, postScript: String? = nil, others: [Name] = []) throws -> Data {
         var font = [UInt8](try Data(contentsOf: source))
         var records: [UInt8] = []
         var text: [UInt8] = []
-        let strings = [(1, family), (2, style), (4, "\(family) \(style)"), (6, "TestFace-\(style)")]
+        let face = postScript ?? "TestFace-\(family)-\(style)".replacingOccurrences(of: " ", with: "")
+        let strings = [(1, family), (2, style), (4, "\(family) \(style)"), (6, face)]
         // In the order that the format asks for.
         let names = (strings.map { Name.windows($0.0, $0.1) } + others).sorted {
             ($0.platform, $0.script, $0.language, $0.id) < ($1.platform, $1.script, $1.language, $1.id)
@@ -43,7 +50,27 @@ enum TestFontFile {
         guard let entry = (0..<tables).map({ 12 + 16 * $0 })
             .first(where: { font[$0..<$0 + 4].elementsEqual("name".utf8) }) else { throw Failed() }
         font.replaceSubrange(entry + 8..<entry + 16, with: big(font.count, 4) + big(table.count, 4))
-        try Data(font + table).write(to: folder.appendingPathComponent("\(UUID().uuidString).ttf"))
+        return Data(font + table)
+    }
+
+    /// A TrueType collection of such fonts. Its header can say that it has `count` faces.
+    static func collection(_ fonts: [Data], count: Int? = nil) -> Data {
+        var header = Array("ttcf".utf8) + big(0x10000, 4) + big(count ?? fonts.count, 4)
+        var start = header.count + 4 * fonts.count
+        var content: [UInt8] = []
+        for font in fonts {
+            header += big(start, 4)
+            var font = [UInt8](font)
+            // The offsets of the tables count from the start of the file.
+            for entry in (0..<(Int(font[4]) << 8 | Int(font[5]))).map({ 12 + 16 * $0 + 8 }) {
+                let offset = font[entry..<entry + 4].reduce(0) { $0 << 8 | Int($1) }
+                font.replaceSubrange(entry..<entry + 4, with: big(offset + start, 4))
+            }
+            while !font.count.isMultiple(of: 4) { font.append(0) }
+            content += font
+            start += font.count
+        }
+        return Data(header + content)
     }
 
     fileprivate static func big(_ value: Int, _ bytes: Int) -> [UInt8] {
@@ -173,4 +200,14 @@ func theSourceFollowsSymbolicLinks(isTheUsersFolderTheLink: Bool) throws {
         #expect(fonts.source(of: URL(fileURLWithPath: path)) == source, "\(path)")
     }
     #expect(fonts.source(of: nil) == .other)
+}
+
+/// A file name that begins with a combining mark is one `Character` with the "/" before it.
+@Test func aFontFileWhoseNameBeginsWithAMarkHasTheSourceOfItsFolder() throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let user = folder.appendingPathComponent("user", isDirectory: true)
+    let fonts = FontCatalogue(folders: [], userFonts: user, readsInstalled: false)
+    #expect(fonts.source(of: URL(fileURLWithPath: "\(user.path)/\u{301}a.ttf")) == .user)
+    #expect(fonts.source(of: URL(fileURLWithPath: "\(user.path)\u{301}/a.ttf")) == .other)
 }

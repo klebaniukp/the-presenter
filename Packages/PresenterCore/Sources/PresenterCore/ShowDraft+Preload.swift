@@ -13,7 +13,9 @@ extension ShowDraft {
     mutating func updatePreload() {
         guard case .showing = state.content else { return } // never compete with a start in progress
         let wanted = state.preloadCandidate
-        let slot = wanted.map { PreloadSlot(itemID: $0.id, libraryPath: $0.libraryPath) }
+        let slot = wanted.map {
+            PreloadSlot(itemID: $0.id, libraryPath: $0.libraryPath, inputs: $0.playerInputs(for: .primary))
+        }
         guard slot != state.preload else { return }
         if let old = state.preload { effects.append(.cancelPreload(old.itemID)) }
         if let wanted { effects.append(.preload(wanted)) }

@@ -291,6 +291,28 @@ func video(name: String, atEnd: Bool, pressed: Bool) {
     #expect(step.state.playback?.item == .B, "\(name)")
 }
 
+/// The item is edited into another kind while it is on stage: the end is still that of the player that is running.
+@Test(arguments: [
+    ("a deck edited into a video keeps its guard", Item.A, videoDeck.moved, true),
+    ("a video edited into a deck still goes on", videoDeck, .A.moved, false),
+])
+func kindEditedOnStage(name: String, running: Item, edited: Item, opensGuard: Bool) {
+    let show = videoShow.replacing(running)
+    let before = ShowState(show: show).after(.command(.goItem(running.id))).started().positionChanged(4)
+        .after(.showEdited(show.replacing(edited)))
+    let step = before.step(before.ended)
+    var effects: [ShowEffect] = [.showCurtain(.lastFrame(PlaybackID(1)))]
+    if opensGuard {
+        effects.append(.startTimer(.endGuard(2), seconds: 3))
+    } else {
+        effects += [.showCurtain(.asSeen), .stop(PlaybackID(1))] + start(2, .item, .B)
+    }
+    effects += [.persist, log(before.ended, before, step.state)]
+    #expect(step.effects == effects, "\(name)")
+    #expect(step.state.playback?.item == (opensGuard ? edited : .B), "\(name)")
+    #expect(step.state.playback?.endGuard == (opensGuard ? 2 : nil), "\(name)")
+}
+
 // MARK: - Under a cover
 
 @Test(arguments: [

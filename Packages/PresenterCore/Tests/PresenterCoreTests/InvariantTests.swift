@@ -3,7 +3,7 @@ import Testing
 
 // Seeded random walks over the reducer. A failure names the policy, guard, seed and step: the same four replay it.
 
-private let seeds: Range<UInt64> = 0..<150
+private let seeds: Range<UInt64> = 0..<300
 private let stepsPerWalk = 80
 
 private struct SplitMix64: RandomNumberGenerator {
@@ -38,13 +38,16 @@ private let video = Item(title: "V", kind: .video, source: SourceFile(originalPa
 private let decks: [Item] = [.A, .B, .C, video]
 private let pool: [Item] = [.L, .S] + decks
 
-/// The item as it is, or without safe-mode assets, with other ones, at another path or with its own policy.
+/// The item as it is, or without safe-mode assets, with other ones, at another path, with its own policy, with
+/// speaker notes or of another kind.
 private func variant(_ item: Item, _ random: inout SplitMix64) -> Item {
     var copy = item
     if random.chance(25) { copy.safeMode = nil }
     if random.chance(10) { copy.safeMode?.slideCount = random.pick([0, 3]) }
     if random.chance(10) { copy.libraryPath += "-2" }
     if random.chance(10) { copy.endPolicy = random.pick(EndOfDeckPolicy.allCases) }
+    if random.chance(10) { copy.pdfNotes = copy.pdfNotes == nil ? .right : nil }
+    if random.chance(5) { copy.kind = random.pick([.pdf, .images]) }
     return copy
 }
 
@@ -105,6 +108,10 @@ private func randomEvent(_ state: ShowState, _ stage: Stage, _ config: WalkConfi
 
 // MARK: - What a handler would hold, going by the effects alone
 
+private func slot(_ item: Item) -> PreloadSlot {
+    PreloadSlot(itemID: item.id, libraryPath: item.libraryPath, inputs: item.playerInputs(for: .primary))
+}
+
 private struct Violation: Error { let message: String }
 
 private func require(_ condition: Bool, _ message: @autoclosure () -> String) throws {
@@ -113,6 +120,7 @@ private func require(_ condition: Bool, _ message: @autoclosure () -> String) th
 
 private struct Stage {
     var players: [PlaybackID] = [] // started and not stopped
+    var loaded: PlayerInputs? // what the player started last was made from
     var timers: [TimerID] = [] // running
     var timerHistory: [TimerID] = []
     var preload: PreloadSlot?
@@ -133,6 +141,17 @@ private struct Stage {
         case .player, .timerFired, .preloadFailed: break
         }
         for effect in step.effects { try perform(effect, new) }
+        if case .showEdited = event {
+            let wasStarting = if case .transitioning = old.content { true } else { false }
+            let quiet = step.effects.allSatisfy {
+                switch $0 {
+                case .preload, .cancelPreload, .persist, .log: true
+                default: false
+                }
+            }
+            try require(wasStarting || quiet, "an edit reached the stage: \(step.effects)")
+            if !quiet { try requireRestart(from: old, step) }
+        }
 
         try require(startsInARow <= 6, "\(startsInARow) starts without an outside event")
         try require(players == [new.playback?.id].compactMap { $0 }, "live players \(players), \(new.content)")
@@ -142,6 +161,7 @@ private struct Stage {
         case .transitioning(let transition):
             needed = [.transition(transition.to.id)]
             try require(curtain, "starting without the curtain")
+            try require(transition.to.mode == .safeMode || !transition.to.isOutdated, "starting from an old version")
         case .showing(let playback):
             if let token = playback.endGuard {
                 needed = [.endGuard(token)]
@@ -149,8 +169,13 @@ private struct Stage {
                 try require(playback.source == .item, "a guard on the \(playback.source)")
             }
             try require(curtain == playback.hasEnded, "curtain \(curtain), ended \(playback.hasEnded)")
-            let wanted = new.preloadCandidate.map { PreloadSlot(itemID: $0.id, libraryPath: $0.libraryPath) }
+            let wanted = new.preloadCandidate.map(slot)
             try require(new.preload == wanted, "the slot is not the candidate")
+        }
+        if let playback = new.playback {
+            // Without assets there is nothing to compare: that start is about to fail.
+            let differs = loaded != nil && loaded != playback.item.playerInputs(for: playback.mode)
+            try require(playback.isOutdated == differs, "outdated \(playback.isOutdated), the player differs \(differs)")
         }
         let queued = new.show.queue.map(\.id)
         if let anchor = new.queueAnchor { try require(queued.contains(anchor), "the anchor is not queued") }
@@ -182,6 +207,23 @@ private struct Stage {
         return step
     }
 
+    /// An edit during a start does nothing, or starts the same item again at the same slide and nothing else.
+    private func requireRestart(from old: ShowState, _ step: ShowStep) throws {
+        guard case .transitioning(let was) = old.content, case .transitioning(let now) = step.state.content else {
+            throw Violation(message: "an edit ended a start: \(step.effects)")
+        }
+        try require(was.to.mode == .primary && now.to.mode == .primary, "an edit restarted a safe-mode start")
+        try require(was.to.item.playerInputs(for: .primary) != now.to.item.playerInputs(for: .primary),
+                    "restarted without a change")
+        let request = PlaybackRequest(id: now.to.id, item: now.to.item, mode: .primary, slide: was.to.position.slide,
+                                      loops: was.to.source != .item)
+        let seconds = step.state.show.settings.transitionTimeoutSeconds
+        try require(now.to.item.id == was.to.item.id && Array(step.effects.dropLast()) == [
+            .showCurtain(.asSeen), .cancelTimer(.transition(was.to.id)), .stop(was.to.id), .start(request),
+            .startTimer(.transition(now.to.id), seconds: seconds), .persist,
+        ], "not a plain restart: \(step.effects)")
+    }
+
     private mutating func perform(_ effect: ShowEffect, _ new: ShowState) throws {
         switch effect {
         case .setCover(let above): cover = above
@@ -197,8 +239,9 @@ private struct Stage {
             try require(request.slide >= 1, "start at slide \(request.slide)")
             lastStarted = request.id.rawValue
             players.append(request.id)
+            loaded = request.item.playerInputs(for: request.mode)
             if let held = preload, held.itemID == request.item.id {
-                try require(held.libraryPath == request.item.libraryPath, "start would use an outdated preload")
+                try require(held == slot(request.item), "start would use an outdated preload")
                 preload = nil
             }
             startsInARow += 1
@@ -209,7 +252,7 @@ private struct Stage {
             players.removeAll { $0 == id }
         case .preload(let item):
             try require(preload == nil, "a second preload")
-            preload = PreloadSlot(itemID: item.id, libraryPath: item.libraryPath)
+            preload = slot(item)
         case .cancelPreload(let id):
             try require(preload?.itemID == id, "cancel of a preload that is not held")
             preload = nil
@@ -253,6 +296,10 @@ private func reached(_ event: ShowEvent, _ step: ShowStep) -> [String] {
     if step.state.playback?.mode == .safeMode { tags.append("safe mode") }
     if step.state.playback?.endGuard != nil { tags.append("guard open") }
     if step.state.content == .empty, step.state.lastToken > 0 { tags.append("emptied") }
+    if case .showing(let playback) = step.state.content, playback.isOutdated { tags.append("outdated on stage") }
+    if case .showEdited = event, step.effects.contains(where: { if case .start = $0 { true } else { false } }) {
+        tags.append("restart by edit")
+    }
     for effect in step.effects {
         switch effect {
         case .preload: tags.append("preload")
@@ -279,6 +326,7 @@ private let alwaysReached: Set<String> = [
     "phase loop", "phase situational", "phase presenting", "phase transitioning", "phase black", "phase frozen",
     "safe mode", "emptied", "preload", "cancelPreload", "preload failed", "input next", "input previous",
     "input black", "player event", "stale or early player event", "start timeout", "stale start timer", "edit",
+    "outdated on stage", "restart by edit",
 ]
 
 @Test(arguments: configs)

@@ -49,7 +49,7 @@ For later milestones (put these in the M4 brief):
 5. The handler returns at once. It must not wait for a player. Effects are handled in order.
 6. `showCurtain(.asSeen)`: cover the output with a still of what the audience sees now, including black. `.lastFrame(id)`: that player's last frame. Both can repeat. `setCover` is a separate layer above the curtain.
 7. `stop` for an unknown player and `cancelTimer` for a fired timer do nothing.
-8. `start` uses the preloaded player when the item id matches, otherwise loads cold. If the item's `libraryPath` has changed since the preload, `cancelPreload` comes before `start`. `start` during a preload must not wait for ever; the timeout covers it.
+8. `start` uses the preloaded player when the item id matches, otherwise loads cold. If the item's player inputs (`Item.playerInputs(for: .primary)`) have changed since the preload, `cancelPreload` comes before `start`. `start` during a preload must not wait for ever; the timeout covers it.
 9. `loops == true` for loop and situational. If such a player still sends `ended`, its last frame stays; there is no restart cycle.
 10. The core puts no timeout on `send`. A player that hangs on Next must report `failed` itself (M5, M6, M9).
 11. `log` carries the whole event. The backend logs ids only, never titles, paths or failure reasons, and adds the timestamp.

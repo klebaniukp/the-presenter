@@ -52,3 +52,20 @@ public struct Item: Codable, Equatable, Identifiable, Sendable {
         self.pdfNotes = pdfNotes
     }
 }
+
+/// What a player is made from. Items with equal values give players that show the same.
+public struct PlayerInputs: Codable, Equatable, Sendable {
+    public var path: String // relative to the library root
+    public var kind: ItemKind? // nil in safe mode
+    public var pdfNotes: PDFNotesPlacement? // nil unless a PDF
+}
+
+public extension Item {
+    /// Everything a `PlayerFactory` may read of an item. Nil: nothing can be made (safe mode without assets).
+    func playerInputs(for mode: PlaybackMode) -> PlayerInputs? {
+        switch mode {
+        case .primary: PlayerInputs(path: libraryPath, kind: kind, pdfNotes: kind == .pdf ? pdfNotes : nil)
+        case .safeMode: safeMode.map { PlayerInputs(path: $0.directory) }
+        }
+    }
+}
