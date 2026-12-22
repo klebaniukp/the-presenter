@@ -72,3 +72,114 @@ enum TestFontFile {
     try FileManager.default.removeItem(at: folder)
     #expect(fonts.has("Presenter Test Face"))
 }
+
+/// A `Library` of the test's own with Office's cloud-font cache in it. The real one is never read by a test.
+private func officeCache(in library: URL) -> URL {
+    library.appendingPathComponent("Group Containers/UBF8T346G9.Office/FontCache", isDirectory: true)
+}
+
+private func newFolder(_ path: String, in folder: URL) throws -> URL {
+    let made = folder.appendingPathComponent(path, isDirectory: true)
+    try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
+    return made
+}
+
+private func addCloudFont(_ family: String, version: String = "4", in library: URL) throws {
+    let folder = try newFolder("\(version)/CloudFonts/\(family)", in: officeCache(in: library))
+    try TestFontFile.write(family: family, style: "Light", in: folder)
+}
+
+@Test func cloudFontsOfOfficeAreFoundInEveryNumberedVersion() throws {
+    let library = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: library) }
+    try addCloudFont("Presenter Test Face", in: library)
+    try addCloudFont("Presenter Test Newer", version: "5", in: library)
+    try addCloudFont("Presenter Test Aside", version: "old", in: library)
+    _ = try newFolder("4/CloudFonts/Presenter Test Empty", in: officeCache(in: library))
+
+    let fonts = FontCatalogue(folders: [], library: library)
+    for name in ["Presenter Test Face", "presenter test face light", "Presenter Test Newer", "Helvetica"] {
+        #expect(fonts.has(name), "\(name)")
+    }
+    // A folder's name is no proof of a font.
+    #expect(!fonts.has("Presenter Test Empty"))
+    #expect(!fonts.has("Presenter Test Aside"))
+}
+
+@Test func theCloudFontFoldersOfALibraryAreThoseOfEachFamily() throws {
+    let library = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: library) }
+    #expect(FontCatalogue.cloudFontFolders(in: library) == [])
+
+    try addCloudFont("One", in: library)
+    try addCloudFont("Two", version: "5", in: library)
+    try addCloudFont("Aside", version: "old", in: library)
+    let cache = officeCache(in: library)
+    _ = try newFolder("6/OtherFonts/Three", in: cache)
+    try Data().write(to: cache.appendingPathComponent("4/CloudFonts/notes.txt"))
+
+    let found = FontCatalogue.cloudFontFolders(in: library)
+    #expect(found.map(\.lastPathComponent).sorted() == ["One", "Two"])
+}
+
+// Those below ask for the list of files only: a catalogue reads every font of macOS, which starves the timed tests
+// that run beside it.
+
+@Test func aLibraryWithoutOfficeBringsNothing() throws {
+    let library = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: library) }
+    let absent = library.appendingPathComponent("absent", isDirectory: true)
+    for root in [library, absent] {
+        #expect(FontCatalogue.cloudFontFiles(in: root) == [])
+    }
+}
+
+/// Each place in turn is a link to a real one that holds a font.
+@Test(arguments: [
+    "Group Containers", "Group Containers/UBF8T346G9.Office", "Group Containers/UBF8T346G9.Office/FontCache",
+    "Group Containers/UBF8T346G9.Office/FontCache/4",
+    "Group Containers/UBF8T346G9.Office/FontCache/4/CloudFonts",
+    "Group Containers/UBF8T346G9.Office/FontCache/4/CloudFonts/Presenter Test Face",
+])
+func noLinkOnTheWayToACloudFontIsFollowed(_ path: String) throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let library = try newFolder("Library", in: folder)
+    try addCloudFont("Presenter Test Face", in: library)
+    #expect(FontCatalogue.cloudFontFiles(in: library).count == 1)
+
+    let place = library.appendingPathComponent(path, isDirectory: false)
+    let elsewhere = folder.appendingPathComponent("elsewhere", isDirectory: false)
+    try FileManager.default.moveItem(at: place, to: elsewhere)
+    try FileManager.default.createSymbolicLink(at: place, withDestinationURL: elsewhere)
+    #expect(FontCatalogue.cloudFontFiles(in: library) == [])
+}
+
+@Test func aLinkedCloudFontFileIsNotRead() throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let library = try newFolder("Library", in: folder)
+    let outside = try newFolder("outside", in: folder)
+    try TestFontFile.write(family: "Presenter Test Face", style: "Light", in: outside)
+    let family = try newFolder("4/CloudFonts/Presenter Test Face", in: officeCache(in: library))
+    for font in try FileManager.default.contentsOfDirectory(at: outside, includingPropertiesForKeys: nil) {
+        try FileManager.default.createSymbolicLink(
+            at: family.appendingPathComponent(font.lastPathComponent), withDestinationURL: font)
+    }
+    #expect(FontCatalogue.cloudFontFiles(in: library) == [])
+}
+
+@Test func theLimitsBoundTheCloudFontsRead() throws {
+    let library = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: library) }
+    try addCloudFont("Presenter Test Face", in: library)
+    try addCloudFont("Presenter Test Other", in: library)
+    #expect(FontCatalogue.cloudFontFiles(in: library).count == 2)
+
+    var one = LibraryLimits()
+    one.folderFiles = 1
+    #expect(FontCatalogue.cloudFontFiles(in: library, limits: one).count == 1)
+    var small = LibraryLimits()
+    small.imageBytes = 100
+    #expect(FontCatalogue.cloudFontFiles(in: library, limits: small) == [])
+}
