@@ -8,8 +8,20 @@ final class TemporaryFolder: Sendable {
     let url = URL(filePath: NSTemporaryDirectory(), directoryHint: .isDirectory)
         .appendingPathComponent("PresenterSessionTests-\(UUID().uuidString)", isDirectory: true)
 
-    init() throws { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false) }
-    deinit { try? FileManager.default.removeItem(at: url) }
+    init() throws {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        CleanUp.current?.add(self)
+    }
+
+    deinit { remove() }
+
+    func remove() {
+        let files = FileManager.default
+        for folder in [url, url.appendingPathComponent("Library", isDirectory: true)] { // a test may have closed them
+            try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path(percentEncoded: false))
+        }
+        try? files.removeItem(at: url)
+    }
 
     var showFile: URL { url.appendingPathComponent("show.json", isDirectory: false) }
 

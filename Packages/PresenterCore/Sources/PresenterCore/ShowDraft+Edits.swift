@@ -1,6 +1,6 @@
 extension ShowDraft {
     /// Editing never changes what the audience sees.
-    mutating func replaceShow(with newShow: Show) {
+    mutating func replaceShow(with newShow: Show, resumable: [Item]) {
         let old = state.show
         let new = newShow.normalized()
         state.show = new
@@ -11,7 +11,7 @@ extension ShowDraft {
             return old.queue.prefix { $0.id != anchor }.last { kept.contains($0.id) }?.id
         }
         state.queueAnchor = surviving(state.queueAnchor)
-        let items = new.queue + [new.loop, new.situational].compactMap { $0 }
+        let items = new.queue + [new.loop, new.situational].compactMap { $0 } + resumable
         switch state.content {
         case .empty: break
         case .showing(let playback):
@@ -33,10 +33,9 @@ extension ShowDraft {
 
     /// So that a deck that has left the show is not started from what its copy said when it left.
     mutating func refreshResumePoints(from items: [Item]) {
-        for item in items {
-            if state.interruption?.point.item.id == item.id { state.interruption?.point.item = item }
-            if state.lastPresented?.item.id == item.id { state.lastPresented?.item = item }
-        }
+        func newer(_ item: Item?) -> Item? { items.first { $0.id == item?.id } }
+        if let item = newer(state.interruption?.point.item) { state.interruption?.point.item = item }
+        if let item = newer(state.lastPresented?.item) { state.lastPresented?.item = item }
     }
 }
 
