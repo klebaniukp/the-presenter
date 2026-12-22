@@ -1,6 +1,9 @@
+import AppKit
 import AVFoundation
 import Foundation
+import Metal
 import PresenterCore
+import QuartzCore
 import Testing
 @testable import PresenterPlayers
 
@@ -13,8 +16,10 @@ import Testing
     /// What `currentFrame()` showed when each event arrived.
     var frames: [Int?] = []
 
-    init(_ url: URL) {
-        player = VideoPlayer(url: url)
+    convenience init(_ url: URL) { self.init(VideoPlayer(url: url)) }
+
+    init(_ player: VideoPlayer) {
+        self.player = player
         player.isMuted = true
     }
 
@@ -45,6 +50,41 @@ import Testing
         case .ended: "ended"
         case .failed(let reason): "failed: \(reason)"
         }
+    }
+}
+
+/// What Core Animation really draws in the middle of a view's layer; bitmaps of a layer leave videos out.
+@MainActor private final class Camera {
+    private let renderer: CARenderer
+    private let texture: any MTLTexture
+    private let queue: any MTLCommandQueue
+
+    /// Nil on a machine without Metal.
+    init?(_ view: NSView) {
+        let size = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 64, height: 64, mipmapped: false)
+        size.usage = [.renderTarget, .shaderRead]
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
+              let texture = device.makeTexture(descriptor: size) else { return nil }
+        (self.queue, self.texture) = (queue, texture)
+        renderer = CARenderer(mtlTexture: texture, options: [kCARendererMetalCommandQueue: queue])
+        view.setFrameSize(NSSize(width: 64, height: 64))
+        renderer.layer = view.layer
+        renderer.bounds = CGRect(x: 0, y: 0, width: 64, height: 64)
+        CATransaction.flush()
+    }
+
+    var frame: Int? {
+        CATransaction.flush() // opening the curtain would go to the screen together with what the player just changed
+        renderer.beginFrame(atTime: CACurrentMediaTime(), timeStamp: nil)
+        renderer.addUpdate(renderer.bounds)
+        renderer.render()
+        renderer.endFrame()
+        let commands = queue.makeCommandBuffer()
+        commands?.commit()
+        commands?.waitUntilCompleted()
+        var bytes = [UInt8](repeating: 0, count: 4)
+        texture.getBytes(&bytes, bytesPerRow: 64 * 4, from: MTLRegionMake2D(32, 32, 1, 1), mipmapLevel: 0)
+        return TestMovie.frame(of: Pixel(red: bytes[2], green: bytes[1], blue: bytes[0]))
     }
 }
 
@@ -127,7 +167,7 @@ private enum BadFile: String, CaseIterable { case missing, garbage, empty, trunc
                 command(screen.player) // answered together with the first
                 screen.player.next() // ignored: the beginning is not back yet
                 try await screen.until("the answer") { screen.events.count > index + 1 }
-                #expect((screen.frames.last ?? nil).map { $0 <= 1 } == true)
+                #expect(screen.frames.last == 0)
             }
             try await screen.until("ended") { screen.events.last == "ended" }
             #expect(screen.events == ["started 1/1 end", "at 1/1 end", "at 1/1 end", "ended"])
@@ -145,6 +185,69 @@ private enum BadFile: String, CaseIterable { case missing, garbage, empty, trunc
             screen.player.player.removeAllItems() // so the first frame never comes
             try await screen.until("failed") { screen.events.count > 1 }
             #expect(screen.events == ["started 1/1", "failed: slide not ready in time"])
+        }
+    }
+
+    // MARK: Late first frame
+
+    /// The last clip has sound from its beginning. All of them start at their first picture.
+    @Test(arguments: [(0.02, false), (0.1, false), (0.5, false), (0.3, true)], [false, true])
+    func aVideoWhosePictureStartsLateStartsWithIt(clip: (lead: Double, sound: Bool), loops: Bool) async throws {
+        try await withMovies { movies in
+            let screen = Screen(try await movies.counting(frames: 6, lead: clip.lead, sound: clip.sound))
+            try await screen.player.preload()
+            #expect(screen.player.currentFrame() == nil)
+            screen.start(loops: loops)
+            try await screen.untilStarted()
+            #expect(screen.events == [loops ? "started 1/1" : "started 1/1 end"])
+            #expect(screen.frames == [0])
+            #expect((screen.player.mediaTime?.elapsed ?? 0) >= clip.lead - 0.001)
+            let thumbnail = await screen.player.image(for: 1, maxPixelSize: 32)
+            #expect(thumbnail.flatMap(TestMovie.frame) == 0)
+
+            screen.player.previous()
+            try await screen.until("the answer") { screen.events.count > 1 }
+            #expect(screen.frames.last == 0)
+            guard loops else {
+                try await screen.until("ended") { screen.events.last == "ended" }
+                return #expect(screen.frame == 5)
+            }
+            for _ in 1...2 {
+                try await screen.until("the end of the clip") { (screen.frame ?? 0) >= 4 }
+                try await screen.until("the beginning again") { (screen.frame ?? 99) <= 2 }
+                // The blank beginning is not part of the loop.
+                #expect((screen.player.mediaTime?.elapsed ?? 0) >= clip.lead - 0.001)
+            }
+            #expect(screen.events == ["started 1/1", "at 1/1"])
+            screen.player.stop()
+        }
+    }
+
+    /// `started` and `positionChanged` may open the curtain, so by then the view itself must draw the first frame.
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil), arguments: [false, true])
+    func theViewDrawsTheFirstFrameWhenThePlayerSaysSo(preloaded: Bool) async throws {
+        try await withMovies { movies in
+            let url = try await movies.counting(frames: 15, lead: preloaded ? 0.1 : 0, sound: !preloaded) // with sound the layer lags more
+            for _ in 1...4 {
+                let player = VideoPlayer(url: url)
+                player.isMuted = true
+                let camera = try #require(Camera(player.view))
+                let screen = Screen(player)
+                var drawn: [Int?] = []
+                if preloaded { try await player.preload() }
+                player.start(at: 1, loops: true) { _ in drawn.append(camera.frame) }
+                try await screen.until("started") { drawn.count == 1 }
+                try await screen.until("a later picture") { (camera.frame ?? 0) >= 2 }
+                player.previous()
+                // Until the new picture is there the old one stays: never black.
+                try await screen.until("the answer") {
+                    #expect(camera.frame != nil)
+                    #expect(player.currentFrame() != nil)
+                    return drawn.count == 2
+                }
+                #expect(drawn == [0, 0], "\(drawn)")
+                player.stop()
+            }
         }
     }
 
@@ -238,7 +341,7 @@ private enum BadFile: String, CaseIterable { case missing, garbage, empty, trunc
     /// The index is at the front, so the file opens although its frames are missing.
     @Test(arguments: [false, true]) func aFileCutOffAmongItsFramesFails(loops: Bool) async throws {
         try await withMovies { movies in
-            let url = try await movies.counting(frames: 24, indexFirst: true)
+            let url = try await movies.counting(frames: 24, layout: .indexFirst)
             let screen = Screen(try movies.truncated(url, share: 0.8))
             screen.start(loops: loops)
             try await screen.until("failed") { screen.events.count > 1 }
@@ -251,6 +354,45 @@ private enum BadFile: String, CaseIterable { case missing, garbage, empty, trunc
             try await noFrame.untilStarted()
             #expect(noFrame.events == ["failed: slide not ready in time"])
             await #expect(throws: PlayerError.tooSlow) { try await noFrame.player.preload() }
+        }
+    }
+
+    @Test func aMovieThatOnlyPointsAtAnotherFileIsRefusedAtOnce() async throws {
+        try await withMovies { movies in
+            let url = try await movies.reference(to: try await movies.counting(frames: 15))
+            // Left to its defaults, AVFoundation plays it.
+            let asset = AVURLAsset(url: url)
+            let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+            #expect(try await asset.load(.isPlayable))
+            #expect(try await !track.load(.isSelfContained))
+            _ = try await AVAssetImageGenerator(asset: asset).image(at: .zero)
+
+            let screen = Screen(url)
+            #expect(await screen.player.image(for: 1, maxPixelSize: 32) == nil)
+            screen.player.frameDeadline = 60 // waiting for a frame would run into the test's own limit
+            screen.start()
+            try await screen.untilStarted()
+            #expect(screen.events == ["failed: video is only a link to another file"])
+        }
+    }
+
+    @Test(arguments: [false, true]) func aFragmentedFilePlays(loops: Bool) async throws {
+        try await withMovies { movies in
+            let url = try await movies.counting(frames: 15, layout: .fragmentedMP4)
+            #expect(try Data(contentsOf: url).range(of: Data("moof".utf8)) != nil)
+            let screen = Screen(url)
+            screen.start(loops: loops)
+            try await screen.untilStarted()
+            #expect(screen.frames == [0])
+            if loops {
+                try await screen.until("the end of the clip") { (screen.frame ?? 0) >= 12 }
+                try await screen.until("the beginning again") { (screen.frame ?? 99) <= 5 }
+                #expect(screen.events == ["started 1/1"])
+            } else {
+                try await screen.until("ended") { screen.events.last == "ended" }
+                #expect(screen.frame == 14)
+            }
+            screen.player.stop()
         }
     }
 
@@ -389,11 +531,27 @@ private enum BadFile: String, CaseIterable { case missing, garbage, empty, trunc
         }
     }
 
+    /// 64 x 64 frames whose header asks for a picture up to 16000 pixels wide.
+    @Test(arguments: [(250.0, 250.0, 4096, 4096), (250, 1, 4096, 16), (1, 250, 16, 4096)])
+    func aStillIsNeverHuge(x: Double, y: Double, width: Int, height: Int) async throws {
+        try await withMovies { movies in
+            let screen = Screen(try await movies.counting(frames: 6, transform: CGAffineTransform(scaleX: x, y: y)))
+            screen.start()
+            try await screen.until("started") { screen.player.position != nil }
+            screen.player.stop()
+            let still = try #require(screen.player.currentFrame())
+            #expect(still.width == width && still.height == height, "\(still.width) x \(still.height)")
+            #expect(TestMovie.frame(in: still) != nil)
+        }
+    }
+
     @Test func theVideoFillsTheViewAtAnySize() {
-        let view = VideoView(player: AVPlayer())
+        let view = VideoView()
+        view.prepare(AVPlayer())
+        view.showPrepared()
         view.setFrameSize(NSSize(width: 160, height: 90))
-        #expect(view.playerLayer.frame == CGRect(x: 0, y: 0, width: 160, height: 90))
-        #expect(view.playerLayer.videoGravity == .resizeAspect)
-        #expect(view.playerLayer.animationKeys() == nil)
+        #expect(view.playerLayer?.frame == CGRect(x: 0, y: 0, width: 160, height: 90))
+        #expect(view.playerLayer?.videoGravity == .resizeAspect)
+        #expect(view.playerLayer?.animationKeys() == nil)
     }
 }

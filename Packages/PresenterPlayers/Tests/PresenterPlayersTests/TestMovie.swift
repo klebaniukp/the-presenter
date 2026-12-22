@@ -31,7 +31,10 @@ struct TestMovie {
     /// The frame number a picture shows, read from its middle; nil for black.
     static func frame(in image: CGImage) -> Int? {
         guard let pixels = PixelReader(image) else { return nil }
-        let pixel = pixels[image.width / 2, image.height / 2]
+        return frame(of: pixels[image.width / 2, image.height / 2])
+    }
+
+    static func frame(of pixel: Pixel) -> Int? {
         // Video colours come back up to 75 off; the levels are 127 apart and shift upwards.
         func digit(_ value: UInt8) -> Int { value < 90 ? 0 : value < 200 ? 1 : 2 }
         let code = digit(pixel.red) + 3 * digit(pixel.green) + 9 * digit(pixel.blue)
@@ -40,16 +43,31 @@ struct TestMovie {
 
     // MARK: Files
 
-    /// `frames` frames at 30 per second, each in its own colour.
-    func counting(frames: Int, indexFirst: Bool = false) async throws -> URL {
-        try await write(frames: frames, width: 64, height: 64, transform: .identity, indexFirst: indexFirst) {
+    enum Layout { case indexLast, indexFirst, fragmentedMP4 }
+
+    /// `frames` frames at 30 per second, each in its own colour. The first comes `lead` seconds after the clip begins,
+    /// and with `sound` silence fills the clip from its beginning.
+    func counting(frames: Int, layout: Layout = .indexLast, lead: Double = 0, sound: Bool = false,
+                  transform: CGAffineTransform = .identity) async throws -> URL {
+        try await write(frames: frames, width: 64, height: 64, transform: transform, layout: layout, lead: lead, sound: sound) {
             TestImages.solid(Self.colour($0), width: 64, height: 64)
         }
     }
 
+    /// Only an index: the frames stay in `url`.
+    func reference(to url: URL) async throws -> URL {
+        let asset = AVURLAsset(url: url)
+        let movie = AVMutableMovie()
+        try movie.insertTimeRange(CMTimeRange(start: .zero, duration: try await asset.load(.duration)), of: asset, at: .zero,
+                                  copySampleData: false)
+        let reference = folder.appendingPathComponent("\(UUID().uuidString).mov")
+        try movie.writeHeader(to: reference, fileType: .mov, options: .addMovieHeaderToDestination)
+        return reference
+    }
+
     /// Red, green, blue and white quarters, stored 64 x 32 with a transform that turns them for display.
     func fourColours(frames: Int, transform: CGAffineTransform) async throws -> URL {
-        try await write(frames: frames, width: 64, height: 32, transform: transform, indexFirst: false) { _ in
+        try await write(frames: frames, width: 64, height: 32, transform: transform) { _ in
             TestImages.fourColours(width: 64, height: 32)
         }
     }
@@ -89,11 +107,12 @@ struct TestMovie {
         return url
     }
 
-    private func write(frames: Int, width: Int, height: Int, transform: CGAffineTransform, indexFirst: Bool,
-                       picture: (Int) -> CGImage?) async throws -> URL {
-        let url = folder.appendingPathComponent("\(UUID().uuidString).mov")
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        writer.shouldOptimizeForNetworkUse = indexFirst
+    private func write(frames: Int, width: Int, height: Int, transform: CGAffineTransform, layout: Layout = .indexLast,
+                       lead: Double = 0, sound: Bool = false, picture: (Int) -> CGImage?) async throws -> URL {
+        let url = folder.appendingPathComponent("\(UUID().uuidString).\(layout == .fragmentedMP4 ? "mp4" : "mov")")
+        let writer = try AVAssetWriter(outputURL: url, fileType: layout == .fragmentedMP4 ? .mp4 : .mov)
+        writer.shouldOptimizeForNetworkUse = layout == .indexFirst
+        if layout == .fragmentedMP4 { writer.movieFragmentInterval = CMTime(value: 1, timescale: 5) }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
         ])
@@ -101,8 +120,17 @@ struct TestMovie {
         input.transform = transform
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
         writer.add(input)
+        let start = CMTime(seconds: lead, preferredTimescale: 600)
+        let end = start + CMTime(value: CMTimeValue(frames), timescale: CMTimeScale(Self.framesPerSecond))
+        let silence = sound ? try Self.silence(seconds: end.seconds) : nil
+        let soundInput = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: silence?.formatDescription)
+        if sound { writer.add(soundInput) }
         guard writer.startWriting() else { throw writer.error ?? Failed(what: "start writing") }
         writer.startSession(atSourceTime: .zero)
+        if let silence {
+            guard soundInput.append(silence) else { throw writer.error ?? Failed(what: "append sound") }
+            soundInput.markAsFinished()
+        }
         let limit = ContinuousClock.now + .seconds(10)
         for frame in 0..<frames {
             while !input.isReadyForMoreMediaData {
@@ -110,14 +138,30 @@ struct TestMovie {
                 try await Task.sleep(for: .milliseconds(1))
             }
             guard let image = picture(frame), let buffer = Self.buffer(image) else { throw Failed(what: "frame") }
-            let time = CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(Self.framesPerSecond))
+            let time = start + CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(Self.framesPerSecond))
             guard adaptor.append(buffer, withPresentationTime: time) else { throw writer.error ?? Failed(what: "append") }
         }
         input.markAsFinished()
-        writer.endSession(atSourceTime: CMTime(value: CMTimeValue(frames), timescale: CMTimeScale(Self.framesPerSecond)))
+        writer.endSession(atSourceTime: end)
         await writer.finishWriting()
         guard writer.status == .completed else { throw writer.error ?? Failed(what: "finish writing") }
         return url
+    }
+
+    private static func silence(seconds: Double) throws -> CMSampleBuffer {
+        let rate = 44_100.0, count = AVAudioFrameCount(seconds * rate)
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 1, interleaved: true),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count) else { throw Failed(what: "audio buffer") }
+        buffer.frameLength = count
+        var sample: CMSampleBuffer?
+        CMAudioSampleBufferCreateWithPacketDescriptions(
+            allocator: nil, dataBuffer: nil, dataReady: false, makeDataReadyCallback: nil, refcon: nil,
+            formatDescription: format.formatDescription, sampleCount: CMItemCount(count), presentationTimeStamp: .zero,
+            packetDescriptions: nil, sampleBufferOut: &sample)
+        guard let sample, CMSampleBufferSetDataBufferFromAudioBufferList(
+            sample, blockBufferAllocator: nil, blockBufferMemoryAllocator: nil, flags: 0,
+            bufferList: buffer.audioBufferList) == noErr else { throw Failed(what: "sound") }
+        return sample
     }
 
     private static func buffer(_ image: CGImage) -> CVPixelBuffer? {

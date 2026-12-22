@@ -5,9 +5,9 @@ let package = Package(
     name: "PresenterLibrary",
     platforms: [.macOS(.v14)],
     products: [.library(name: "PresenterLibrary", targets: ["PresenterLibrary"])],
-    dependencies: [.package(path: "../PresenterCore")],
+    dependencies: [.package(path: "../PresenterCore"), .package(path: "../PresenterPlayers")],
     targets: [
-        .target(name: "PresenterLibrary", dependencies: ["PresenterCore"]),
+        .target(name: "PresenterLibrary", dependencies: ["PresenterCore", "PresenterPlayers"]),
         .testTarget(name: "PresenterLibraryTests", dependencies: ["PresenterLibrary"]),
     ]
 )
