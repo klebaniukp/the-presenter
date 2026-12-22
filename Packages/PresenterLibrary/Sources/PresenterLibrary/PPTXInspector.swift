@@ -12,12 +12,12 @@ struct PPTXMedia: Equatable, Sendable {
 
 /// What the checks need to know about a deck. Font and part names come from a stranger: clean them before they are
 /// shown, and never log them.
-struct PPTXFacts: Equatable, Sendable {
+package struct PPTXFacts: Equatable, Sendable {
     var outline = PPTXOutline(slides: [])
     var listedSlides = 0 // above `outline.slides.count` if the deck has more slides than are read
     var slideSize: CGSize? // in EMU; nil: not given
-    var fonts: Set<String> = [] // of the slides, the layouts and masters they use, and their themes
-    var embeddedFonts: Set<String> = []
+    package var fonts: Set<String> = [] // of the slides, the layouts and masters they use, and their themes
+    package var embeddedFonts: Set<String> = []
     /// By kind, the slides concerned (1-based). A kind with no slide is linked from somewhere else in the deck.
     var externalLinks: [PPTXLinkKind: Set<Int>] = [:]
     var media: [PPTXMedia] = [] // embedded video and audio, by part name
@@ -54,7 +54,7 @@ public enum PPTXInspector {
 
     /// All facts about the deck in `reader`. It blocks. `tick` is called again and again; what it throws ends the
     /// work: a cancel or a deadline.
-    static func facts(in reader: ZipReader, limits: LibraryLimits = LibraryLimits(),
+    package static func facts(in reader: ZipReader, limits: LibraryLimits = LibraryLimits(),
                       tick: @escaping () throws -> Void = {}) throws -> PPTXFacts {
         try Deck(reader, limits: limits, tick: tick).read()
     }
