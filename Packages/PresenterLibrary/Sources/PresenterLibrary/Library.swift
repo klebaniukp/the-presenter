@@ -418,7 +418,7 @@ public actor Library {
             guard queued.remove(id) != nil, var record = records[id] else { continue }
             guard abandoned.count < limits.abandonedThreads else {
                 // Each of them still holds a thread, and may hold much memory.
-                record.report = PreflightReport(issues: [.checkNotStarted], isComplete: false)
+                record.report = PreflightReport(issues: [.checkTimeout], isComplete: false)
                 record.processing = .done
                 settle(record)
                 continue
@@ -471,7 +471,7 @@ public actor Library {
                 return store.isContentPlain(record)
             }
             guard isPlain else {
-                return ProcessingOutcome(report: PreflightReport(issues: [.contentReplaced], isComplete: false),
+                return ProcessingOutcome(report: PreflightReport(issues: [.fileDamaged], isComplete: false),
                                          slideCount: nil, safe: .none, safeSlideCount: 0, thumbnailCount: 0)
             }
         } catch {
@@ -553,7 +553,8 @@ public actor Library {
     /// When there is no room to begin: the entry can be used, without assets.
     private static func outcomeWithoutCheck(_ kind: ItemKind) -> ProcessingOutcome {
         // Images are their own safe-mode copy, so the text would be wrong for them.
-        ProcessingOutcome(report: PreflightReport(issues: kind == .images ? [] : [.assetsNotStored], isComplete: false),
+        ProcessingOutcome(report: PreflightReport(issues: kind == .images ? [] : [PageCheck.assetsMissing],
+                                                  isComplete: false),
                           slideCount: nil, safe: .none, safeSlideCount: 0, thumbnailCount: 0)
     }
 
@@ -599,7 +600,7 @@ extension ProcessingOutcome {
         if safe == .folder {
             outcome.safe = .none
             outcome.safeSlideCount = 0
-            outcome.report.issues.append(.assetsNotStored)
+            outcome.report.issues.append(PageCheck.assetsMissing)
         }
         return outcome
     }

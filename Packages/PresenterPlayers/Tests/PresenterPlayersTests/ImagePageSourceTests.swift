@@ -116,6 +116,20 @@ struct ImagePageSourceTests {
         #expect(shown[1].isClose(to: .green), "\(shown)")
     }
 
+    @Test func theListedFilesAreTheSlidesInTheirOrder() throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        try folder.solid("10.png", .blue)
+        try folder.solid("2.png", .green)
+        try folder.solid("1.png", .red)
+        try folder.solid(".hidden.png", .white)
+        try folder.text("3.txt")
+        try FileManager.default.createSymbolicLink(at: folder["4.png"], withDestinationURL: folder["1.png"])
+
+        let files = try PagedPlayer.imageFiles(in: folder.url)
+        #expect(files.map(\.lastPathComponent) == ["1.png", "2.png", "10.png"])
+    }
+
     @Test func exifOrientationIsHonoured() async throws {
         let folder = try Folder()
         defer { folder.remove() }

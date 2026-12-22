@@ -211,7 +211,7 @@ private func aSourceThatChangesDuringTheCopy(change: Change) async throws {
 @Test func aSourceThatStopsAnsweringIsAbandoned() async throws {
     try await ImportPlace.with { place in
         place.limits.copyPieceBytes = 1000
-        place.limits.copyStallSeconds = 0.3
+        place.limits.copyStallSeconds = 2
         let gate = Gate()
         let reads = OSAllocatedUnfairLock(initialState: 0)
         place.system.read = { descriptor, buffer in
@@ -221,7 +221,9 @@ private func aSourceThatChangesDuringTheCopy(change: Change) async throws {
         try place.file("Photos/2.jpg", bytes(3000))
         let folder = try place.file("Photos/1.jpg", bytes(3000)).deletingLastPathComponent()
         let source = try await place.inspect(folder)
-        await #expect(throws: ImportError.sourceStalled) { try await place.copy(source) }
+        let task = Task { [place] in try await place.copy(source) }
+        try await gate.waitUntilEntered()
+        await #expect(throws: ImportError.sourceStalled) { try await task.value }
         // The thread still hangs in the read, and the copy is gone already.
         #expect(try place.leftovers().isEmpty)
         #expect(place.abandoned.count == 1)
