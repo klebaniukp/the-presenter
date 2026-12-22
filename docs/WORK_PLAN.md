@@ -79,12 +79,12 @@ Estimates assume one developer working with Claude Code. They are rough and will
 **Goal:** run a real event: loop + situational + queue of PPTX/KEY/PDF/video decks, clicker that works regardless of focus, unified presenter view, crash recovery.
 
 ### M1 Core domain (`PresenterCore`, platform-neutral)
-- [ ] Models: `Item` (id, kind, source file, library path, safe-mode assets, preflight result), `Show` (loop, situational + armed flag, queue, per-item end-of-deck policy, global defaults).
-- [ ] `ShowController` state machine: `loop`, `situational`, `presenting(item, position)`, `transitioning(from,to)`, `black`, `frozen`.
-- [ ] Inputs: `next`, `previous`, `black`, operator commands (goLoop, goSituational, goNextInQueue, goItem(id), returnTo(item, slide), freeze), player events (`ended`, `failed`, `positionChanged`).
-- [ ] End-of-deck policies: nextInQueue → fallback; fallback = situational if armed else loop; hold; black; optional end guard (second Next or operator confirm within N seconds).
-- [ ] Preload policy: which item to preload next.
-- [ ] Persistence: show state serialised (Codable/JSON) on every transition.
+- [x] Models: `Item` (id, kind, source file, library path, safe-mode assets, preflight result), `Show` (loop, situational + armed flag, queue, per-item end-of-deck policy, global defaults).
+- [x] `ShowController` state machine: `loop`, `situational`, `presenting(item, position)`, `transitioning(from,to)`, `black`, `frozen`.
+- [x] Inputs: `next`, `previous`, `black`, operator commands (goLoop, goSituational, goNextInQueue, goItem(id), returnTo(item, slide), freeze), player events (`ended`, `failed`, `positionChanged`).
+- [x] End-of-deck policies: nextInQueue → fallback; fallback = situational if armed else loop; hold; black; optional end guard (second Next or operator confirm within N seconds).
+- [x] Preload policy: which item to preload next.
+- [x] Persistence: show state serialised (Codable/JSON) on every transition.
 - **Acceptance:** table-driven unit tests cover every transition and policy; 100% of state machine paths tested; no AppKit/IOKit imports.
 
 ### M2 Displays and output (`PresenterDisplay`)
