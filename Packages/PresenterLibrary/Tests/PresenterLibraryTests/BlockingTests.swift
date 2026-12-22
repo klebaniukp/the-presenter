@@ -101,6 +101,26 @@ private func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation =
     #expect(abandoned.count == 1)
 }
 
+/// The library reads the count as soon as it goes on, to see whether it may start more work. The hook holds the count
+/// back until the caller has read it; if the caller has to wait for the count, as it should, the hook gives up.
+@Test func whatIsAbandonedIsCountedBeforeTheCallerGoesOn() async throws {
+    for isDeadline in [false, true] {
+        let hasRead = DispatchSemaphore(value: 0)
+        let abandoned = AbandonedWork(willAbandon: { _ = hasRead.wait(timeout: .now() + 0.15) })
+        let hold = Hold()
+        await #expect(throws: isDeadline ? BlockingError.timedOut : .stalled) {
+            if isDeadline {
+                try await withDeadline(seconds: 0.01, abandoned: abandoned) { await hold.waitIgnoringCancellation() }
+            } else {
+                try await runBlocking(stall: 0.01, abandoned: abandoned) { _ in hold.wait() }
+            }
+        }
+        #expect(abandoned.count == 1, "deadline: \(isDeadline)")
+        hasRead.signal()
+        hold.release()
+    }
+}
+
 @Test func progressKeepsTheStallWatchdogAway() async throws {
     let abandoned = AbandonedWork()
     let pieces = try await runBlocking(stall: 0.5, abandoned: abandoned) { probe in
@@ -145,6 +165,8 @@ private func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation =
     await #expect(throws: BlockingError.timedOut) {
         try await withDeadline(seconds: 0.2, abandoned: abandoned) { () -> Int in
             await hold.waitIgnoringCancellation()
+            // The caller may go on, and let this go on, a moment before the cancel arrives.
+            try? await waitUntil { Task.isCancelled }
             sawCancel.withLock { $0 = Task.isCancelled }
             return 1
         }
