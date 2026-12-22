@@ -61,7 +61,7 @@ States: `idle → loading → ready → playing → stopped`. `stopped` is final
 }
 ```
 
-M2 puts `view` in its window at any size on black; content is aspect-fit and centred. The view needs no window to work. M2 implements `StageOutput`: in `attach` it hosts the view behind the curtain; on `detach` it may keep the view until `hideCurtain`. `showCurtain` always arrives before `stop`, so `currentFrame()` still works then. Sizes are passed in, not read from the view, because preloading happens before hosting.
+M2 puts `view` in its window at any size on black; content is aspect-fit and centred. The view needs no window to work. M2 implements `StageOutput`: in `attach` it hosts the view behind the curtain; on `detach` it may keep the view until `hideCurtain`. `showCurtain` always arrives before `stop`, so `currentFrame()` still works then. Sizes are passed in, not read from the view, because preloading happens before hosting. A mute set in `attach` does not last: the coordinator owns `isMuted`, and sets it again, unmuting too, on every cover change.
 
 ### Changes in `PresenterCore`
 
