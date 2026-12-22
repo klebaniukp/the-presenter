@@ -33,7 +33,7 @@ package struct LibraryLimits: Sendable {
 
     // PPTX.
     package var pptxSeconds: TimeInterval = 60 // all checks without the embedded videos
-    var zipEntries = 20_000
+    package var zipEntries = 20_000
     var zipDirectoryBytes = 16 * megabyte
     var xmlPartBytes = 32 * megabyte
     var xmlTotalBytes = 128 * megabyte
@@ -49,7 +49,7 @@ package struct LibraryLimits: Sendable {
     var embeddedVideoBytes = 4 * gigabyte // each
     var pptxVideos = 50 // embedded videos of one deck that are checked
     var pptxVideoSeconds: TimeInterval = 300 // for all of them together
-    var unpackedBytes = 20 * gigabyte // declared by the archive: refused above this
+    package var unpackedBytes = 20 * gigabyte // declared by the archive: refused above this
     var unpackedRatioBytes = gigabyte // or above this and `unpackedRatio` times the file
     var unpackedRatio: Int64 = 200
 

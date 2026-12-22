@@ -719,3 +719,18 @@ private enum Size: CaseIterable { case narrower, wider }
         }
     }
 }
+
+/// To `String.split` a "prepend" character and the "/" after it are one `Character`: the ".." behind it must be seen.
+@Test func aManifestNameWithAParentStepBehindAMarkIsRefused() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("safe-mode-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let deck = folder.appendingPathComponent("deck", isDirectory: true)
+    try FileManager.default.createDirectory(at: deck.appendingPathComponent("x\u{600}"),
+                                            withIntermediateDirectories: true)
+    try Data("x".utf8).write(to: deck.appendingPathComponent("in.png"))
+    try Data("x".utf8).write(to: folder.appendingPathComponent("\u{301}out.png"))
+    #expect(SafeModeManifest.file("in.png", in: deck) != nil)
+    for name in ["x\u{600}/../in.png", "../\u{301}out.png", "/\u{301}out.png"] {
+        #expect(SafeModeManifest.file(name, in: deck) == nil, "\(name)")
+    }
+}

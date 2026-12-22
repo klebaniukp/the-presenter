@@ -61,7 +61,10 @@ public struct SafeModeManifest: Codable, Equatable, Sendable {
     /// The file a manifest names. Nil if it is not there, or the name could lead out of the folder:
     /// an absolute path, "..", or a symbolic link that points outside.
     public static func file(_ path: String, in folder: URL) -> URL? {
-        guard !path.hasPrefix("/"), !path.split(separator: "/").contains("..") else { return nil }
+        // By bytes: to `String.split` a "prepend" character and the "/" after it are one `Character` and no "/".
+        let slash = UInt8(ascii: "/")
+        guard path.utf8.first != slash,
+              !path.utf8.split(separator: slash).contains(where: { $0.elementsEqual("..".utf8) }) else { return nil }
         let folder = folder.resolvingSymlinksInPath()
         let file = folder.appendingPathComponent(path).resolvingSymlinksInPath()
         guard file.path.hasPrefix(folder.path + "/"),

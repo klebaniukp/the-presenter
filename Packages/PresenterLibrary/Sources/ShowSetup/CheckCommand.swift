@@ -173,9 +173,8 @@ func runCheck(_ options: CheckOptions, _ context: SetupContext) -> Int32 {
             decks.append(try readDeck(file, limits: context.limits))
         } catch {
             // The errors of the reader are bare names of cases; anything that could hold a path is not repeated.
-            let reason = "\(error)"
             context.print("error: cannot read deck \(LibraryTitle.cleaned(file.lastPathComponent)): "
-                + (reason.contains("/") ? "unreadable" : LibraryTitle.cleaned(reason)))
+                + shownReason("\(error)"))
             isUnreadable = true
         }
     }
@@ -185,6 +184,12 @@ func runCheck(_ options: CheckOptions, _ context: SetupContext) -> Int32 {
     report.lines.forEach(context.print)
     if isUnreadable { return ExitCode.unusable }
     return report.missing == 0 ? ExitCode.success : ExitCode.missing
+}
+
+/// The reason of an error as it is printed: never one that could hold a path.
+func shownReason(_ reason: String) -> String {
+    // By bytes: to `String.contains` a "/" followed by a combining mark is no "/".
+    reason.utf8.contains(UInt8(ascii: "/")) ? "unreadable" : LibraryTitle.cleaned(reason)
 }
 
 private struct TookTooLong: Error, CustomStringConvertible {

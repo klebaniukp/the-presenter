@@ -146,7 +146,7 @@ private final class Deck {
             facts.hasMacros = true
         }
         let hasMacroPart = reader.entries.contains { entry in
-            let steps = entry.name.lowercased().split(separator: "/")
+            let steps = Self.steps(entry.name.lowercased()).filter { !$0.isEmpty }
             return steps.last == "vbaproject.bin" || steps.dropLast().contains("activex")
         }
         if hasMacroPart { facts.hasMacros = true }
@@ -154,10 +154,19 @@ private final class Deck {
 
     // MARK: Relationships
 
+    /// The steps of a part name or an address. By bytes: to `String.split` a "/" followed by a combining mark is one
+    /// `Character` and no "/", and so is a "prepend" character followed by "/".
+    private static func steps(_ name: String) -> [String] {
+        name.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
+            .map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    private static func isFolder(_ name: String) -> Bool { name.utf8.last == UInt8(ascii: "/") }
+
     /// The relationships of the part `source`, "" for the package; none if it has no relationships part.
     private func relationships(of source: String) throws -> [Relationship] {
         if let known = relationshipsByPart[source] { return known }
-        var steps = source.split(separator: "/", omittingEmptySubsequences: false)
+        var steps = Self.steps(source)
         let file = steps.popLast() ?? ""
         let name = (steps + ["_rels", "\(file).rels"]).joined(separator: "/")
         var list: [Relationship] = []
@@ -174,7 +183,7 @@ private final class Deck {
     }
 
     private func relationship(_ tag: XMLTag, of source: String) throws -> Relationship {
-        let type = tag["Type"]?.split(separator: "/").last.map(String.init) ?? ""
+        let type = Self.steps(tag["Type"] ?? "").last { !$0.isEmpty } ?? ""
         let isInternal = tag["TargetMode"].map { $0.lowercased() == "internal" } ?? true
         let target: Relationship.Target
         if !isInternal {
@@ -185,7 +194,7 @@ private final class Deck {
             guard let names = PPTXInspector.partNames(of: tag["Target"] ?? "", from: source) else {
                 throw PPTXError.unsafeTarget
             }
-            let entry = names.lazy.compactMap { self.reader.entry(named: $0) }.first { !$0.name.hasSuffix("/") }
+            let entry = names.lazy.compactMap { self.reader.entry(named: $0) }.first { !Self.isFolder($0.name) }
             target = entry.map(Relationship.Target.part) ?? .absent
         }
         return Relationship(id: tag["Id"] ?? "", type: type, target: target)
@@ -375,12 +384,13 @@ private final class Deck {
     /// The part whose relationships the entry `name` holds, "" for the package. Nil if it is no relationships part,
     /// or if its part is not in the archive.
     private func sourcePart(ofRelationships name: String) -> String? {
-        var steps = name.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard steps.count >= 2, let file = steps.popLast(), file.lowercased().hasSuffix(".rels"),
+        var steps = Self.steps(name)
+        // The end by bytes too: a "prepend" character before the "." is one `Character` with it.
+        guard steps.count >= 2, let file = steps.popLast(), file.lowercased().utf8.suffix(5).elementsEqual(".rels".utf8),
               steps.popLast()?.lowercased() == "_rels" else { return nil }
-        let source = (steps + [String(file.dropLast(5))]).joined(separator: "/")
+        let source = (steps + [String(decoding: file.utf8.dropLast(5), as: UTF8.self)]).joined(separator: "/")
         if source.isEmpty { return source }
-        guard !source.hasSuffix("/") else { return nil }
+        guard !Self.isFolder(source) else { return nil }
         return reader.entry(named: source)?.name
     }
 

@@ -25,9 +25,9 @@ enum ZipError: Error, Equatable, Sendable {
 ///
 /// `tick` is called before each entry and each piece. What it throws ends the work: a cancel, for instance.
 package final class ZipReader: Sendable {
-    struct Entry: Equatable, Sendable {
-        let name: String // as in the archive; a folder ends with "/"
-        let size: UInt64 // declared; reading fails if the content has another size
+    package struct Entry: Equatable, Sendable {
+        package let name: String // as in the archive; a folder ends with "/"
+        package let size: UInt64 // declared; reading fails if the content has another size
         fileprivate let packedSize: UInt64
         fileprivate let isDeflated: Bool
         fileprivate let checksum: UInt32
@@ -38,7 +38,7 @@ package final class ZipReader: Sendable {
     static let nameBytes = 1024
     private static let pieceBytes = 65_536
 
-    let entries: [Entry] // in the order of the directory
+    package let entries: [Entry] // in the order of the directory
     private let indexes: [String: Int]
     private let file: ZipFile
 
@@ -77,7 +77,7 @@ package final class ZipReader: Sendable {
     }
 
     /// The content of `entry`, at most `limit` bytes.
-    func read(_ entry: Entry, limit: Int64, tick: @escaping () throws -> Void = {}) throws -> Data {
+    package func read(_ entry: Entry, limit: Int64, tick: @escaping () throws -> Void = {}) throws -> Data {
         var content = Data()
         try inflate(entry, limit: limit, tick: tick) { content.append($0) }
         return content
@@ -85,7 +85,7 @@ package final class ZipReader: Sendable {
 
     /// Writes the content of `entry`, at most `limit` bytes, to a new file in `folder`. The caller chooses `name`,
     /// one path component; it is never the entry's. After a failure the file is gone.
-    func extract(_ entry: Entry, to name: String, in folder: URL, limit: Int64,
+    package func extract(_ entry: Entry, to name: String, in folder: URL, limit: Int64,
                  tick: @escaping () throws -> Void = {}) throws -> URL {
         guard LibraryPaths.isInside(name), !name.utf8.contains(UInt8(ascii: "/")) else { throw ZipError.notWritable }
         let folderDescriptor = folder.withUnsafeFileSystemRepresentation { path in

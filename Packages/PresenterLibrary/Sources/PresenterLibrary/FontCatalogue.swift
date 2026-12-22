@@ -73,10 +73,14 @@ package final class FontCatalogue: Sendable {
     func source(of file: URL?) -> FontSource {
         guard let file else { return .other }
         let path = Self.resolved(file)
-        return places.first { path.hasPrefix($0.path) }?.source ?? .other
+        // By bytes: to `String.hasPrefix` a file name that begins with a combining mark takes the "/" before it along.
+        return places.first { path.utf8.starts(with: $0.path.utf8) }?.source ?? .other
     }
 
-    private static func resolved(_ url: URL) -> String { url.resolvingSymlinksInPath().path }
+    /// In one Unicode form, so that paths can be compared by their bytes.
+    private static func resolved(_ url: URL) -> String {
+        url.resolvingSymlinksInPath().path.precomposedStringWithCanonicalMapping
+    }
 
     private func read() -> [String: Set<FontSource>] {
         var descriptors: [CTFontDescriptor] = []
