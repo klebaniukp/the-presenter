@@ -1,9 +1,9 @@
-Status: planned, not started (2026-12-22)
+Status: implemented and reviewed (2026-12-22); ten pull requests open, none merged
 
 # M1 Core domain (`PresenterCore`, platform-neutral)
 
 Source: `docs/WORK_PLAN.md` → Phase 1 → M1; design in `docs/discovery/01` §9.
-Notes folder (this one): /Users/piotrklebaniuk/Development/personal/ventures/the-presenter/work-tracker/M1-core-domain
+Notes folder (this one): `work-tracker/M1-core-domain`
 Depends on: P0.0 (the `PresenterCore` package must exist).
 
 ## Why before the remaining spikes

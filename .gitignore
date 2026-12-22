@@ -18,3 +18,7 @@ Package.resolved
 *.mobileprovision
 *.provisionprofile
 .env
+.env.*
+*.p8
+*.pem
+*.key
