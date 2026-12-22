@@ -6,7 +6,7 @@ import Foundation
 /// only cleaned, and no log.
 ///
 /// Green means that these checks passed, not that PowerPoint has opened the deck.
-struct PPTXCheck: Sendable {
+package struct PPTXCheck: Sendable {
     typealias VideoCheck = @Sendable (URL, LibraryLimits, AbandonedWork) async -> [PreflightIssue]
 
     /// `VideoOverlays.limit` of the players: how many videos of one slide safe mode plays.
@@ -22,7 +22,7 @@ struct PPTXCheck: Sendable {
     /// What a password-protected deck and an old binary one begin with.
     private static let oleHeader: [UInt8] = [0xD0, 0xCF, 0x11, 0xE0]
     /// Names in Microsoft's own files that are no fonts to install.
-    private static let placeholderFonts: Set<String> = ["ms shell dlg", "ms shell dlg 2", "system font regular"]
+    package static let placeholderFonts: Set<String> = ["ms shell dlg", "ms shell dlg 2", "system font regular"]
 
     var limits = LibraryLimits()
     var fonts = FontCatalogue.shared

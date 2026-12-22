@@ -1,0 +1,5 @@
+# Progress: show-computer setup
+
+- 2026-12-22: task folder created on branch `feat/show-computer-setup`. Planner started (Sonnet medium).
+- 2026-12-22: spec written by the planner (units U1 to U4). I read the outline and the units; each has files and headless checks. Not re-run by me: its HEAD request to the download link (200, 2,979,784 bytes) and its reading of the fonts inside PowerPoint. Five questions for the owner added to issue 57; none blocks. Starting U1 (Sonnet medium).
+- 2026-12-22: U1 and U2 (catalogue sources, `check` command; Sonnet medium) accepted in 1 round. My re-run: library 314 tests pass, no warnings; `scripts/fonts.sh check` on this Mac prints "1 of 16 missing" (Aptos Display) and exits 1; no network or subprocess code in the sources (grep). Not re-run by me: its three mutations and `scripts/test.sh`. Choices to keep in mind: an embedded font counts as present only for its own deck; `check` never prints a folder; no test runs the built binary. Next: U3 `install` (Sonnet high), then an Opus review of it.

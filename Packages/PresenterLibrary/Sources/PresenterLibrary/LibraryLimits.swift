@@ -1,7 +1,7 @@
 import Foundation
 
 /// The limits of the library, in one place so that tests can lower them. Sizes are decimal, as macOS shows them.
-struct LibraryLimits: Sendable {
+package struct LibraryLimits: Sendable {
     private static let megabyte: Int64 = 1_000_000
     private static let gigabyte: Int64 = 1_000_000_000
 
@@ -28,7 +28,7 @@ struct LibraryLimits: Sendable {
     var closeSeconds: TimeInterval = 2
 
     // PPTX.
-    var pptxSeconds: TimeInterval = 60 // all checks without the embedded videos
+    package var pptxSeconds: TimeInterval = 60 // all checks without the embedded videos
     var zipEntries = 20_000
     var zipDirectoryBytes = 16 * megabyte
     var xmlPartBytes = 32 * megabyte
@@ -49,7 +49,7 @@ struct LibraryLimits: Sendable {
     var unpackedRatioBytes = gigabyte // or above this and `unpackedRatio` times the file
     var unpackedRatio: Int64 = 200
 
-    var titleCharacters = 200
+    package var titleCharacters = 200
 
     // Images and videos.
     var structureParts = 1_000_000 // boxes of a movie or HEIC picture, chunks of a PNG
@@ -75,4 +75,6 @@ struct LibraryLimits: Sendable {
     // to 115 ms at the library's, which is lower (measured): at that, 500 pages take a minute and 2,000 take four, so
     // this is ten and two and a half times as much.
     var deckSeconds: TimeInterval = 600 // drawing and writing the slides of a PDF or image deck
+
+    package init() {}
 }

@@ -24,7 +24,7 @@ enum ZipError: Error, Equatable, Sendable {
 /// declared size reserves memory, and no name from the archive becomes a path. All of it blocks.
 ///
 /// `tick` is called before each entry and each piece. What it throws ends the work: a cancel, for instance.
-final class ZipReader: Sendable {
+package final class ZipReader: Sendable {
     struct Entry: Equatable, Sendable {
         let name: String // as in the archive; a folder ends with "/"
         let size: UInt64 // declared; reading fails if the content has another size
@@ -42,7 +42,7 @@ final class ZipReader: Sendable {
     private let indexes: [String: Int]
     private let file: ZipFile
 
-    init(_ url: URL, limits: LibraryLimits = LibraryLimits(), tick: () throws -> Void = {}) throws {
+    package init(_ url: URL, limits: LibraryLimits = LibraryLimits(), tick: () throws -> Void = {}) throws {
         file = try ZipFile(url)
         let directory = try Directory(in: file)
         guard directory.count <= UInt64(clamping: limits.zipEntries) else { throw ZipError.tooManyEntries }
