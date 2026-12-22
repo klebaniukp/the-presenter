@@ -7,7 +7,7 @@ private let savedAt = Date(timeIntervalSince1970: 1_800_000_000.5)
 // MARK: - Restore
 
 /// What restoring a column must give. `deck` and `slide` describe `lastPresented`, and `interrupted` too unless
-/// `starting` names a deck that was only starting, at slide 1.
+/// `starting` names a deck that was only starting, at slide 1. `source`, `starts` and `cover` are the saved stage.
 struct RestoreCase: Sendable, CustomTestStringConvertible {
     let column: Column
     let anchor: Item?
@@ -16,28 +16,33 @@ struct RestoreCase: Sendable, CustomTestStringConvertible {
     let interrupted: Bool
     let starting: Item?
     let token: UInt64
+    let source: ContentSource?
+    let starts: Bool
+    let cover: Cover
     var testDescription: String { "\(column)" }
 
     init(_ column: Column, anchor: Item? = nil, deck: Item? = nil, slide: Int = 0, interrupted: Bool = false,
-         starting: Item? = nil, token: UInt64) {
+         starting: Item? = nil, token: UInt64, source: ContentSource? = .item, starts: Bool = false,
+         cover: Cover = .none) {
         self.column = column; self.anchor = anchor; self.deck = deck; self.slide = slide
         self.interrupted = interrupted; self.starting = starting; self.token = token
+        self.source = source; self.starts = starts; self.cover = cover
     }
 
     static let all: [RestoreCase] = [
-        .init(.N, token: 0),
-        .init(.L, token: 1),
-        .init(.S, token: 1),
-        .init(.T, starting: .A, token: 2), // nobody has seen a deck yet, so the queue has not moved
-        .init(.TL, anchor: .A, deck: .A, slide: 4, token: 3), // the loop was starting: A had been left
+        .init(.N, token: 0, source: nil),
+        .init(.L, token: 1, source: .loop),
+        .init(.S, token: 1, source: .situational),
+        .init(.T, starting: .A, token: 2, starts: true), // nobody has seen a deck yet, so the queue has not moved
+        .init(.TL, anchor: .A, deck: .A, slide: 4, token: 3, source: .loop, starts: true), // the loop was starting: A had been left
         .init(.P, anchor: .A, deck: .A, slide: 4, interrupted: true, token: 2),
         .init(.E, anchor: .A, deck: .A, slide: 10, interrupted: true, token: 2),
         .init(.G, anchor: .A, deck: .A, slide: 10, interrupted: true, token: 3),
         .init(.X, anchor: .A, deck: .A, slide: 10, interrupted: true, token: 3),
-        .init(.BP, anchor: .A, deck: .A, slide: 4, interrupted: true, token: 2),
-        .init(.BT, starting: .A, token: 2),
-        .init(.FP, anchor: .A, deck: .A, slide: 4, interrupted: true, token: 2),
-        .init(.FX, anchor: .A, deck: .A, slide: 10, interrupted: true, token: 3),
+        .init(.BP, anchor: .A, deck: .A, slide: 4, interrupted: true, token: 2, cover: .black),
+        .init(.BT, starting: .A, token: 2, starts: true, cover: .black),
+        .init(.FP, anchor: .A, deck: .A, slide: 4, interrupted: true, token: 2, cover: .frozen),
+        .init(.FX, anchor: .A, deck: .A, slide: 10, interrupted: true, token: 3, cover: .frozen),
     ]
 
     var expected: ShowState {
@@ -45,12 +50,15 @@ struct RestoreCase: Sendable, CustomTestStringConvertible {
         state.queueAnchor = anchor?.id
         state.lastPresented = deck.map { ResumePoint(item: $0, slide: slide) }
         state.lastToken = token
+        state.interruption = expectedInterrupted.map {
+            Interruption(point: $0, savedAt: savedAt.timeIntervalSince1970, wasStarting: starting != nil)
+        }
         return state
     }
 
     var expectedInterrupted: ResumePoint? {
         if let starting { return ResumePoint(item: starting, slide: 1) }
-        return interrupted ? expected.lastPresented : nil
+        return interrupted ? deck.map { ResumePoint(item: $0, slide: slide) } : nil
     }
 
     func restored() throws -> RestoredShow {
@@ -70,6 +78,10 @@ func restore(testCase: RestoreCase) throws {
     let restored = try testCase.restored()
     #expect(restored.state == testCase.expected)
     #expect(restored.interrupted == testCase.expectedInterrupted)
+    #expect(restored.savedAt == savedAt)
+    #expect(restored.source == testCase.source)
+    #expect(restored.wasStarting == testCase.starts)
+    #expect(restored.cover == testCase.cover)
     #expect(restored.state.content == .empty)
     #expect(restored.state.cover == .none)
     #expect(restored.state.phase == .black)
@@ -197,6 +209,71 @@ func queueAfterACrashDuringAStart(name: String, saved: ShowState, anchor: ItemID
     #expect(resumed.playback?.position.slide == 4)
 }
 
+// MARK: - The pending resume
+
+private func restart(_ state: ShowState, savedAt date: Date) throws -> RestoredShow {
+    try ShowSnapshot.decode(ShowSnapshot.encode(state, savedAt: date))
+}
+
+/// The operator has not answered yet, and Presenter ends again, twice: the same deck is still offered, with the date of
+/// the run it was on in. Then it is answered.
+@Test(arguments: [
+    ("showing", Column.P.state, 4, false),
+    ("starting", Column.T.state, 1, true),
+])
+func interruptionSurvivesMoreRestarts(name: String, saved: ShowState, slide: Int, wasStarting: Bool) throws {
+    let expected = Interruption(point: ResumePoint(item: .A, slide: slide), savedAt: savedAt.timeIntervalSince1970,
+                                wasStarting: wasStarting)
+    let first = try restart(saved, savedAt: savedAt)
+    #expect(first.state.interruption == expected, "\(name)")
+
+    let second = try restart(first.state.after(.command(.goLoop)).started(), savedAt: savedAt + 60)
+    #expect(second.state.interruption == expected, "\(name)")
+    #expect(second.savedAt == savedAt + 60, "\(name)")
+    #expect(second.source == .loop, "\(name)")
+    #expect(!second.wasStarting, "\(name)")
+
+    let third = try restart(second.state.after(.command(.goSituational)), savedAt: savedAt + 120)
+    #expect(third.state.interruption == expected, "\(name)")
+    #expect(third.source == .situational, "\(name)")
+    #expect(third.wasStarting, "\(name)")
+
+    let dismissed = third.state.after(.command(.goLoop)).started().after(.command(.dismissResume))
+    #expect(try restart(dismissed, savedAt: savedAt + 180).state.interruption == nil, "\(name)")
+    let resumed = third.state.after(.command(.returnTo(Item.A.id, slide: slide)))
+    #expect(resumed.playback?.position.slide == slide, "\(name)")
+    #expect(try restart(resumed.started().after(.command(.goLoop)), savedAt: savedAt + 180).state.interruption == nil,
+            "\(name)")
+}
+
+@Test func newerInterruptionReplacesTheOldOne() throws {
+    let first = try restart(Column.P.state, savedAt: savedAt).state.after(.command(.goLoop)).started()
+    let second = try restart(first.after(.command(.goItem(Item.C.id))), savedAt: savedAt + 60)
+    #expect(second.state.interruption == Interruption(
+        point: ResumePoint(item: .C, slide: 1), savedAt: savedAt.timeIntervalSince1970 + 60, wasStarting: true))
+}
+
+/// Nobody saw it, so it is not `lastPresented`, and the queue no longer has it: only the interruption knows the deck.
+@Test func returnToADeckThatWasRemovedWhileStarting() throws {
+    var show = Show.fixture
+    show.queue = [.B, .C]
+    let restored = try restart(Column.T.state.after(.showEdited(show)), savedAt: savedAt).state
+    #expect(restored.lastPresented == nil)
+    let resumed = restored.after(.command(.goLoop)).started().after(.command(.returnTo(Item.A.id, slide: 4)))
+    #expect(resumed.playback?.source == .item)
+    #expect(resumed.playback?.item == .A)
+    #expect(resumed.playback?.position.slide == 4)
+}
+
+/// The deck was edited before it was removed: the interruption has the later copy, `lastPresented` the earlier one.
+@Test func interruptionIsFoundBeforeLastPresented() throws {
+    var state = Column.N.state
+    state.show.queue = [.B]
+    state.lastPresented = ResumePoint(item: .A, slide: 2)
+    state.interruption = Interruption(point: ResumePoint(item: .A.moved, slide: 4), savedAt: 0, wasStarting: true)
+    #expect(state.after(.command(.returnTo(Item.A.id, slide: 4))).playback?.item == .A.moved)
+}
+
 // MARK: - Golden files
 
 /// A saved file of version 1, the state that wrote it and what restoring it gives.
@@ -237,10 +314,12 @@ private let showingGolden: GoldenFile = {
     var restored = ShowState(show: show)
     restored.queueAnchor = opening.id
     restored.lastPresented = ResumePoint(item: opening, slide: 4)
+    restored.interruption = Interruption(point: ResumePoint(item: opening, slide: 4), savedAt: 1_800_000_000.5, wasStarting: false)
     restored.lastToken = 7
     return GoldenFile(testDescription: "a deck showing", json: #"""
         {"savedAt":1800000000.5,"state":{"content":{"showing":{"_0":{"endGuard":6,"hasEnded":true,"id":{"rawValue":7},"item":{"endPolicy":"hold","id":"00000000-0000-0000-0000-000000000003","kind":"powerpoint","libraryPath":"items\/opening","preflight":{"issues":["missing font"],"status":"amber"},"safeMode":{"directory":"items\/opening\/safe","slideCount":10},"source":{"checksum":"abc123","originalPath":"decks\/opening.pptx"},"title":"Opening"},"mode":"safeMode","position":{"count":10,"isAtEnd":true,"slide":4},"source":"item"}}},"cover":"black","lastPresented":{"item":{"id":"00000000-0000-0000-0000-000000000004","kind":"keynote","libraryPath":"items\/closing","preflight":{"issues":[],"status":"unchecked"},"source":{"originalPath":"decks\/closing.key"},"title":"Closing"},"slide":3},"lastToken":7,"preload":{"itemID":"00000000-0000-0000-0000-000000000004","libraryPath":"items\/closing"},"queueAnchor":"00000000-0000-0000-0000-000000000003","show":{"isSituationalArmed":true,"loop":{"id":"00000000-0000-0000-0000-000000000001","kind":"video","libraryPath":"items\/walk-in","preflight":{"issues":[],"status":"unchecked"},"source":{"originalPath":"media\/walk-in.mp4"},"title":"Walk-in"},"queue":[{"endPolicy":"hold","id":"00000000-0000-0000-0000-000000000003","kind":"powerpoint","libraryPath":"items\/opening","preflight":{"issues":["missing font"],"status":"amber"},"safeMode":{"directory":"items\/opening\/safe","slideCount":10},"source":{"checksum":"abc123","originalPath":"decks\/opening.pptx"},"title":"Opening"},{"id":"00000000-0000-0000-0000-000000000004","kind":"keynote","libraryPath":"items\/closing","preflight":{"issues":[],"status":"unchecked"},"source":{"originalPath":"decks\/closing.key"},"title":"Closing"}],"settings":{"defaultEndPolicy":"fallback","endGuardSeconds":2.5,"transitionTimeoutSeconds":8},"situational":{"id":"00000000-0000-0000-0000-000000000002","kind":"images","libraryPath":"items\/sponsors","preflight":{"issues":[],"status":"green"},"source":{"originalPath":"media\/sponsors"},"title":"Sponsors"}}},"version":1}
-        """#, saved: saved, restored: RestoredShow(state: restored, interrupted: ResumePoint(item: opening, slide: 4)))
+        """#, saved: saved, restored: RestoredShow(
+            state: restored, savedAt: savedAt, source: .item, wasStarting: false, cover: .black))
 }()
 
 private let transitioningGolden: GoldenFile = {
@@ -255,10 +334,45 @@ private let transitioningGolden: GoldenFile = {
     restored.lastToken = 2
     return GoldenFile(testDescription: "a loop starting", json: #"""
         {"savedAt":1800000000.5,"state":{"content":{"transitioning":{"_0":{"anchorBefore":"00000000-0000-0000-0000-000000000003","from":"situational","to":{"hasEnded":false,"id":{"rawValue":2},"item":{"id":"00000000-0000-0000-0000-000000000001","kind":"video","libraryPath":"items\/walk-in","preflight":{"issues":[],"status":"unchecked"},"source":{"originalPath":"media\/walk-in.mp4"},"title":"Walk-in"},"mode":"primary","position":{"isAtEnd":false,"slide":1},"source":"loop"}}}},"cover":"frozen","lastToken":2,"show":{"isSituationalArmed":false,"queue":[],"settings":{"defaultEndPolicy":"nextInQueue","transitionTimeoutSeconds":10}}},"version":1}
-        """#, saved: saved, restored: RestoredShow(state: restored, interrupted: nil))
+        """#, saved: saved, restored: RestoredShow(
+            state: restored, savedAt: savedAt, source: .loop, wasStarting: true, cover: .frozen))
 }()
 
-@Test(arguments: [showingGolden, transitioningGolden])
+/// Saved after a restart, before the operator answered: the loop is on and the deck of the run before is pending.
+private let pendingGolden: GoldenFile = {
+    let show = Show(settings: ShowSettings(endGuardSeconds: nil))
+    var saved = ShowState(show: show)
+    saved.content = .showing(Playback(id: PlaybackID(3), source: .loop, item: walkIn, mode: .primary, position: Position(slide: 1)))
+    saved.interruption = Interruption(point: ResumePoint(item: closing, slide: 3), savedAt: 1_799_999_000.25, wasStarting: true)
+    saved.lastToken = 3
+
+    var restored = ShowState(show: show)
+    restored.interruption = saved.interruption
+    restored.lastToken = 3
+    return GoldenFile(testDescription: "a pending resume", json: #"""
+        {"savedAt":1800000000.5,"state":{"content":{"showing":{"_0":{"hasEnded":false,"id":{"rawValue":3},"item":{"id":"00000000-0000-0000-0000-000000000001","kind":"video","libraryPath":"items\/walk-in","preflight":{"issues":[],"status":"unchecked"},"source":{"originalPath":"media\/walk-in.mp4"},"title":"Walk-in"},"mode":"primary","position":{"isAtEnd":false,"slide":1},"source":"loop"}}},"cover":"none","interruption":{"point":{"item":{"id":"00000000-0000-0000-0000-000000000004","kind":"keynote","libraryPath":"items\/closing","preflight":{"issues":[],"status":"unchecked"},"source":{"originalPath":"decks\/closing.key"},"title":"Closing"},"slide":3},"savedAt":1799999000.25,"wasStarting":true},"lastToken":3,"show":{"isSituationalArmed":false,"queue":[],"settings":{"defaultEndPolicy":"nextInQueue","transitionTimeoutSeconds":10}}},"version":1}
+        """#, saved: saved, restored: RestoredShow(
+            state: restored, savedAt: savedAt, source: .loop, wasStarting: false, cover: .none))
+}()
+
+/// A version 1 file as it was read before `interruption` existed. Going back to that build must not lose the show.
+@Test func fileWithAnInterruptionReadsInTheOldShape() throws {
+    struct OldState: Codable {
+        let show: Show, content: Content, cover: Cover
+        let queueAnchor: ItemID?, lastPresented: ResumePoint?, preload: PreloadSlot?
+        let lastToken: UInt64
+    }
+    struct OldFile: Codable { let version: Int; let savedAt: Double; let state: OldState }
+
+    let old = try JSONDecoder().decode(OldFile.self, from: Data(pendingGolden.json.utf8))
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    var without = pendingGolden.saved
+    without.interruption = nil
+    #expect(try encoder.encode(old) == ShowSnapshot.encode(without, savedAt: savedAt))
+}
+
+@Test(arguments: [showingGolden, transitioningGolden, pendingGolden])
 func golden(file: GoldenFile) throws {
     #expect(try ShowSnapshot.decode(Data(file.json.utf8)) == file.restored)
     #expect(String(decoding: try ShowSnapshot.encode(file.saved, savedAt: savedAt), as: UTF8.self) == file.json)
