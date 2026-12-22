@@ -2,6 +2,7 @@
 // built yet. Only `access --ask` can prompt for a permission.
 import ClickerKit
 import Foundation
+import SpikeRun
 
 /// `runs/` next to Package.swift, wherever the tool is started from.
 let runs = URL(filePath: #filePath)

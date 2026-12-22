@@ -103,3 +103,78 @@ The one that survives ignores a failed start log: the run has already ended ther
 - `preflight` refuses `.tap`; add its kind to `Clearance`. `locked` already covers `--swallow`.
 - `note 0` counts HID clients only; `exitCheck(clientsLeft:)` must also count taps for `tap/…`.
 - Closures that run on the capture queue must not be formed in a `@MainActor` function.
+
+# Round 2: C21 to C23 (2026-12-22)
+
+**The exit harness passes, all 26 cases, twice in a row. It found no fault in the exit code.** No device was opened, no tap created, no permission requested, nothing run under `sudo`.
+
+## Built
+
+- **C21**: `Sources/SpikeRun/` holds the one copy of the wiring: `SystemExits.swift` (moved, made public) and `Run.swift` (`runSession`, `readLines`, `say`). `clicker-spike` and the new `exit-harness` both call `runSession`. A test (`onlyTheToolItselfCanReachADevice`) allows `ClickerKit`, `SpikeRun` and `exit-harness` only the imports `ClickerKit`, `Foundation` and `SpikeRun`, and no `dlopen` or `dlsym`.
+- **C22**: `Interface.descriptor` and `InterfaceShape.descriptor` (SHA-256, read as a single property). A profile without the key does not decode: learn again. `list --elements` shows its first 8 characters; `self-check` counts the readable ones.
+- **C23**: the two messages in `CaptureSession.swift`, and two tests for the two limits.
+
+## The harness, clean build, two runs
+
+| Case | Ended by | Exit logged | Seconds, run 1 / run 2 |
+|---|---|---|---|
+| `time` shared; seize | exit 0 | time | 5.09 / 5.09; 5.09 / 5.10 |
+| `control-c` shared; seize | exit 0 | control-c | 0.00 / 0.01, both |
+| `terminate`; `hangup` | exit 0 | the same | 0.00 / 0.01; 0.00 / 0.00 |
+| the three during the proof | exit 1 | none, no row 0 | 0.00 / 0.00 |
+| `stuck-capture` shared; seize (from the open; it gets stuck 1 s later) | exit 1 | stuck | 2.88 / 2.99; 2.88 / 2.98 |
+| `stuck-main` | exit 1 | stuck | 1.97 / 1.85 |
+| `stuck-close` | exit 1 | stuck | 1.09 / 1.07 |
+| `crash` (from the open; it strikes 1 s later) | SIGABRT | crash | 1.05 / 1.06 |
+| `trap` | SIGTRAP | none | 0.00 / 0.00 |
+| `control-backslash` | SIGQUIT | none | 0.00 / 0.00 |
+| SIGILL, SIGSEGV, SIGBUS, SIGFPE | that signal | none | 0.00 / 0.00 |
+| `control-z` (from the key) | exit 0 | time | 4.69 / 4.68 |
+| `typed-proof` | exit 0 | time | 5.08 / 5.08 |
+| `typed-skip` | exit 0, profile stored | none | 0.13 / 0.13 |
+| `return` shared; seize | exit 0 | time | 5.09 / 5.08; 5.08 / 5.07 |
+| `reporter` (control) | "Press space" seen, then killed | – | 0.09 / 0.08 |
+
+**My first run failed 20 of 26 cases. That was the harness, not the tool.** The made-up clicker presents itself as a keyboard, so the tool also opens it during the proof; the harness pressed Next one open too early and no run ever began. Only the harness was changed.
+
+## Other checks
+
+| Check | Result |
+|---|---|
+| Clean `swift build` | exit 0, 0 warnings |
+| `swift test`, twice | exit 0 both, 164 tests |
+| `--help`, `table`, `list --elements` | exit 0; 34 lines `not run`, equal to FINDINGS.md; 9 devices, 22 interfaces, 22 descriptors, all different |
+| `self-check` | exit 0; 22 of 22 descriptors readable; `devices opened by this process: 0` |
+| `scripts/test.sh` | exit 0 |
+| Imports of IOKit, CoreGraphics, ApplicationServices, AppKit, Carbon in the three targets | none |
+| `CGEvent`, `IOHIDManagerOpen(`, `IOHIDDeviceCopyMatchingElements`, reading all properties at once | none in Sources |
+| Path, serial, UUID grep | only the made-up UUID in `RecordTests.swift` |
+| `pgrep`; temporary folders; `runs/` | nothing left; none left; not created |
+
+**Mutations**, each restored byte-identical (hash compared):
+
+| Mutation | Fails |
+|---|---|
+| (i) SIGTRAP left out of the reset | harness `trap`; `everySignalHasARule` |
+| (ii) main thread not watched | harness `stuck-main`; 2 tests |
+| (iii) shape ignores the descriptor | `theDescriptorTellsWhichKeyboardInterfaceIsSeized` and 4 more |
+| typed input handled on the wrong queue (the fault that led to C21) | harness `typed-proof`, `typed-skip`, both `hangup` cases |
+| typed text not discarded | harness `typed-proof` |
+| Control-Z not ignored | harness `control-z` |
+| main thread's beats sent from the capture queue | harness `stuck-main` |
+| old profile accepted; "60 s" not said; IOKit imported in `SpikeRun` | one test each |
+
+## Deviations from the spec
+
+1. **Lower time bounds for the stuck cases.** The spec says 2 to 4 s after the thread got stuck. The watchdog counts from the last beat, up to 0.25 s earlier, so just under 2 s is correct behaviour. The harness accepts 1.7 to 4 s for `stuck-main`, and 2.7 to 5 s from the open for `stuck-capture`. The exit code is unchanged. The spec's table should say so.
+2. **A third process between parent and tool.** It owns the terminal and puts the tool in its own foreground group, as a shell does. The reason (reasoned from the POSIX rule on orphaned process groups, not tested the other way): a tool that leads its own session would not be stopped by Control-Z even with the default action, so the case would prove nothing. The process group killed at the end is the tool's, with its crash reporter. For `hangup`, this process passes SIGHUP on to the tool.
+3. **Four extra cases** (SIGILL, SIGSEGV, SIGBUS, SIGFPE), so that every signal in the reset has a harness case. These are raised, not caused by a real fault.
+
+## What the harness cannot show
+
+- That the kernel releases a real seize; that real HID callbacks arrive on the capture queue (`HIDCapture.swift` is not in the harness); anything under `sudo`; macOS 14 and 15.
+- Closing a real Terminal window: the harness closes a pseudo-terminal and passes the signal on itself.
+- After a forced end or a crash the made-up devices are not closed by the tool; that the system does it for real ones is the owner's `exits` and `note 0`.
+- The harness has its own copy of what comes before `runSession`: `endCrashesAtOnce` and `preflight` with made-up records. The same calls in `main.swift` and `Commands.swift` are not run by it.
+
+Also not covered by a test: the hashing in `Registry.swift` (tests never touch the real registry). Checked only by `list`: 22 interfaces, 22 different digests.

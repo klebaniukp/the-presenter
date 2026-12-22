@@ -17,17 +17,17 @@ let pageUp = Chord(usage: key(0x4B))
 let blackKey = Chord(usage: key(0x05))
 let escapeKey = Chord(usage: key(0x29))
 let f5Key = Chord(usage: key(0x3E))
-let clickerChords = [pageDown.usage, pageUp.usage, blackKey.usage]
 
 func interface(
     _ id: UInt64, vendor: Int? = 0x1111, product: Int? = 0x2222, location: Int? = 1, transport: String? = "USB",
     builtIn: Bool = false, heldByOther: Bool = false, primary: Usage? = keyboardPrimary,
-    usages: [Usage] = [keyboardPrimary], elements: [Usage] = clickerChords, name: String? = nil
+    usages: [Usage] = [keyboardPrimary], elements: [Usage] = [], descriptor: String? = "clicker keys",
+    name: String? = nil
 ) -> Interface {
     Interface(
         registryID: id, vendor: vendor, product: product, location: location, transport: transport,
         builtIn: builtIn, heldByOther: heldByOther, primary: primary, usages: usages, elements: elements,
-        name: name)
+        descriptor: descriptor, name: name)
 }
 
 /// The owner's laptop keyboard.
@@ -40,7 +40,7 @@ let clickerKey = GroupKey(of: clicker)
 func consumerInterface(_ id: UInt64 = 2, location: Int? = 1, heldByOther: Bool = false) -> Interface {
     interface(
         id, location: location, heldByOther: heldByOther, primary: consumerPrimary, usages: [consumerPrimary],
-        elements: [consumer(0xB5), consumer(0xB6)])
+        descriptor: "consumer keys")
 }
 
 let mapping: [Chord: Action] = [pageDown: .next, pageUp: .previous, blackKey: .black]

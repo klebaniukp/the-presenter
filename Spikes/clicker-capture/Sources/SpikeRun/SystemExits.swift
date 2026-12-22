@@ -1,14 +1,14 @@
 import ClickerKit
 import Foundation
 
-struct SystemClock: SpikeClock {
+public struct SystemClock: SpikeClock {
     private let origin = ContinuousClock.now
     private let awakeOrigin = SuspendingClock.now
 
-    var wall: Double { Date().timeIntervalSince1970 }
+    public var wall: Double { Date().timeIntervalSince1970 }
     /// `ContinuousClock` runs on while the Mac sleeps, `SuspendingClock` does not.
-    var steady: Double { seconds(origin.duration(to: .now)) }
-    var awake: Double { seconds(awakeOrigin.duration(to: .now)) }
+    public var steady: Double { seconds(origin.duration(to: .now)) }
+    public var awake: Double { seconds(awakeOrigin.duration(to: .now)) }
 
     private func seconds(_ duration: Duration) -> Double {
         let (seconds, attoseconds) = duration.components
@@ -17,20 +17,21 @@ struct SystemClock: SpikeClock {
 }
 
 /// The real exits. Unchecked: `sources` is only touched under `lock`.
-final class SystemExits: ExitSources, @unchecked Sendable {
+public final class SystemExits: ExitSources, @unchecked Sendable {
     /// Every device is opened, read and closed here. Inactive until the session exists.
-    let capture = DispatchQueue(label: "clicker-spike.capture", qos: .userInteractive, attributes: .initiallyInactive)
+    public let capture = DispatchQueue(
+        label: "clicker-spike.capture", qos: .userInteractive, attributes: .initiallyInactive)
     private let lock = NSLock()
     /// Kept alive until the process ends.
     private var sources: [any DispatchSourceProtocol] = []
 
     /// The first thing `main` does. The Swift runtime installs its crash handlers once, when it is
     /// loaded, so they do not come back after this.
-    static func endCrashesAtOnce() {
+    public static func endCrashesAtOnce() {
         for number in SignalRules.endAtOnce { signal(number, SIG_DFL) }
     }
 
-    func watchSignals(_ action: @escaping @Sendable (Int32) -> Void) {
+    public func watchSignals(_ action: @escaping @Sendable (Int32) -> Void) {
         Self.endCrashesAtOnce()
         for number in SignalRules.ignored { signal(number, SIG_IGN) }
         let queue = DispatchQueue(label: "clicker-spike.signals", qos: .userInteractive)
@@ -44,16 +45,16 @@ final class SystemExits: ExitSources, @unchecked Sendable {
         }
     }
 
-    func startTimer(_ tick: @escaping @Sendable () -> Void) {
+    public func startTimer(_ tick: @escaping @Sendable () -> Void) {
         let queue = DispatchQueue(label: "clicker-spike.watchdog", qos: .userInteractive)
         repeating(every: .milliseconds(100), on: queue, tick)
     }
 
-    func startBeats(of thread: Watched, _ beat: @escaping @Sendable () -> Void) {
+    public func startBeats(of thread: Watched, _ beat: @escaping @Sendable () -> Void) {
         repeating(every: .milliseconds(250), on: thread == .main ? .main : capture, beat)
     }
 
-    func onCapture(after seconds: Double, _ action: @escaping @Sendable () -> Void) {
+    public func onCapture(after seconds: Double, _ action: @escaping @Sendable () -> Void) {
         if seconds > 0 {
             capture.asyncAfter(deadline: .now() + seconds, execute: action)
         } else {
@@ -61,7 +62,7 @@ final class SystemExits: ExitSources, @unchecked Sendable {
         }
     }
 
-    func exitProcess() { _exit(1) }
+    public func exitProcess() { _exit(1) }
 
     func repeating(
         every interval: DispatchTimeInterval, on queue: DispatchQueue, _ action: @escaping @Sendable () -> Void
@@ -77,7 +78,7 @@ final class SystemExits: ExitSources, @unchecked Sendable {
 
     /// The signals whose handling is not what `SignalRules` says, read back from the system after
     /// `watchSignals`. Takes the crash signals over first, as Swift's crash reporter does in a terminal.
-    static func signalsNotAsRuled() -> [Int32] {
+    public static func signalsNotAsRuled() -> [Int32] {
         for number in SignalRules.endAtOnce { signal(number) { _ in _exit(1) } }
         let exits = SystemExits()
         // An inactive queue must not be released.

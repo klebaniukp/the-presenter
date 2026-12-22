@@ -1,6 +1,6 @@
 # Spec: spike S1, clicker capture
 
-Status: U1 built with C1 to C16 (2026-12-22). **U2 may start once the U1 parts of C17 to C19 are in.** No device opened, seized or tapped, no permission requested.
+Status: U1 and U2 built (2026-12-22). **Next: the U2 fix round (C21 to C23), then U3 (C24), then the review of guard, exits and tap. The live stage starts only after all three, with the exit harness passing.** No device opened, seized or tapped, no permission requested.
 
 Labels: **header** = read in the installed macOS 27 SDK; **source** = read in Apple's published IOHIDFamily / IOKitUser / xnu code, `main` on 2026-12-22 (the admin rule is also in tags 2238.100.59 and 2238.120.5; which version macOS 26.7 runs is not known); **probe** = small program or read-only command run on macOS 26.7; **Apple** = Apple page fetched 2026-12-22; **reasoned** = inferred; **live** = only the live stage can tell.
 
@@ -64,6 +64,33 @@ C17 to C19 close the gap named in round 2 of `agents/U1-report.md`: an exit run 
 5. `keyboardLearned` above 0 makes row 4 not measured, whatever the witness or the owner saw: **confirmed**. The key press may have been the keyboard's.
 6. The added names and the `ClickerKit.Confirmation` prefix in tests: **confirmed**.
 
+## Changes after U2 (2026-12-22)
+
+Answers to "Needs an answer before the live stage" in `agents/U2-report.md`; the point's number is in brackets.
+
+| Tag | Change | Sections | Code and tests |
+|---|---|---|---|
+| C21 (1) | An **exit harness**: the real signals, timers, watchdog, typed input and wiring, with made-up devices, in a pseudo-terminal. It unlocks nothing | Tool, Exit harness, Units, Acceptance | U2 fix round: `Package.swift`; new target `Sources/SpikeRun/` with `SystemExits.swift` (moved) and `Run.swift` (the wiring and `readLines`, moved out of `Commands.swift`); new `Sources/exit-harness/`; `Commands.swift` |
+| C22 (2) | The interface shape gets a digest of the report descriptor instead of the element list. **Correction:** our fact "the full `Elements` tree can be read" was checked with `ioreg`, not with the way the tool reads | API facts, Contracts, Learning, Edge cases | U2 fix round: `Device.swift`, `Registry.swift`, `Commands.swift` (`list`, `self-check`); `Fakes`, `GroupTests`, `GuardTests`, `LearningTests` |
+| C23 (3) | Two limits confirmed: 60 s to prepare, shared only, then `--seconds`. The true maximum is a little over 6 minutes, and is now stated | Safety 5, Run sheet | U2 fix round: `CaptureSession.swift`, two messages only (below); `SessionTests` (one test) |
+| C24 (4) | U3's exact edits in U2's files, and the tests that must stay green | Units (U3) | U3 |
+| C25 | The coder's other choices, decided one by one (below) | – | None |
+
+**C25, deviations and "Choices the spec did not fix":**
+- New files `Outside.swift`, `Preflight.swift`, `World.swift`, and U2's edits in `Record.swift` and `FINDINGS.md`: **confirmed**; the first three belong to U2.
+- An unsafe or oversized log is an error, not skipped: **confirmed**. It could hold the failed run that locks.
+- 1. `exclusiveAccess` in row 3 is not measured, `notPrivileged` is `doesn't`: **confirmed**. The first says who holds the clicker, not what a seize can do. FINDINGS repeats the note for env `options` and `karabiner`.
+- 2. Shared commands also refuse `ambiguous`, `interfaceMissing`, `interfaceUnclear`, `isYourKeyboard`: **confirmed**.
+- 3. `listen` needs a readable mapping, so the clicker must be awake: **confirmed**, added to the run sheet.
+- 4. Row 8 only after a pause of 60 s or if the clicker left the registry: **confirmed**.
+- 5. Row 11 is `doesn't` if keys arrive but never the learned one: **confirmed**.
+- 6. Actions mapped to `other` are printed, not counted: **confirmed**.
+- 7. After the release the process has 5 s to finish its log: **confirmed**, nothing is open by then.
+- 8. Five failed opens on return end the run: **confirmed**, that is C9.
+- 9. Exit codes: **confirmed**.
+- The seize waits until the pressed key is up: **confirmed**. A key seized while down would stay down for every other app.
+- `access` stays forbidden to coders: **confirmed**. The stricter text was right.
+
 ## Goal and non-goals
 
 Goal: per clicker, a pass/fail table; and for M3, the capture route, with evidence.
@@ -81,7 +108,8 @@ No input code exists. The pattern is `Spikes/output-window` on `spike/s4-capture
 | `IOHIDManagerOpen` | "Will open both current and **future** devices". With the seize option, exclusive access to **all** matching devices. Never used here | header, Apple |
 | `kIOHIDManagerOptionIndependentDevices` | Open, close, queue and callbacks are not passed on to the devices | header |
 | Discovery without opening | With an independent manager that is never opened, matching callbacks arrive (11 vendor-page devices on this Mac) | probe |
-| Listing | Vendor, product, transport, usages, `Built-In`, location and the full `Elements` tree can be read from the I/O Registry for keyboards and mice without opening anything and without a prompt | probe |
+| Listing | Vendor, product, transport, usages, `Built-In`, location and `ReportDescriptor` can be read from the I/O Registry, one property at a time, for keyboards and mice, without opening anything and without a prompt. The descriptor was there for all 22 interfaces of this Mac | probe |
+| `Elements` depends on how it is read **[C22]** | Read as a single property it is a flat list of top-level collections and reports, without keys (keyboard: 13 entries). Only a read of **all** properties at once, as `ioreg` does, gives the nested tree with the keys (the same keyboard: 298). That also reads the serial number, so the tool does not do it | probe |
 | **Reading elements through IOHIDDevice prompts** | `IOHIDDeviceOpen` **and** `IOHIDDeviceCopyMatchingElements` open a connection, which calls `IOHIDRequestAccess` if the device has `RequiresTCCAuthorization` (keyboards, mice, touchpads). So `list` must use the registry only | source |
 | Implicit prompt | Without an earlier request "the request will be made on the process's behalf in IOHIDManagerOpen/IOHIDDeviceOpen" | header |
 | `IOHIDCheckAccess` | Checks "without triggering the approval prompt" (WWDC19, session 701). `IOHIDRequestAccess` prompts. Values: granted, denied, unknown | Apple, header |
@@ -119,7 +147,9 @@ Package `Spikes/clicker-capture`: tools version 6.0, Swift 6 mode, `.macOS(.v14)
 
 ```
 Sources/ClickerKit/       logic; Foundation only, no IOKit
+Sources/SpikeRun/         [C21] real signals, timers, typed input, wiring of a run; no IOKit
 Sources/clicker-spike/    IOKit, CoreGraphics; as thin as possible
+Sources/exit-harness/     [C21] the same run with made-up devices; no IOKit
 Tests/ClickerKitTests/
 FINDINGS.md   .gitignore (runs/)
 ```
@@ -170,6 +200,12 @@ Exit codes: 0 done, 1 failed, 2 usage or refused, 3 permission missing. Without 
 **4. Smallest scope.** Only `IOHIDDeviceOpen` on single devices; `IOHIDManagerOpen` is never called. **[C1]** Only interfaces that sent a learned or hold press are seized, **all of them or none**: if one open fails, the others are closed. The clicker's other interfaces are listed as "not captured"; that an interface *declares* a learned usage is not a reason to seize it. A shared open never carries the seize option.
 
 **5. Time limit.** Default 60 s, allowed 5–300 s, no way to turn it off. The larger of wall clock and steady clock counts. A seize or `--swallow` is limited to **10 s** until its own exits are proven (next point); a longer `--seconds` is then refused, not shortened. Seconds left are printed every 10 s.
+
+**[C23] The true total.** Two limits, one after the other:
+1. *Preparation*: 60 s for the keyboard proof and the first press. **Shared opens only**; nothing is seized or swallowed. It cannot be extended.
+2. *The run*: `--seconds`. It starts **before** the clicker is opened for the run, and works once. Every exclusive open, and every swallowing tap, lies inside it.
+
+At its end the release normally takes milliseconds; if it hangs, the process is ended after 1 to 2 s, and the kernel releases. So: held exclusively for at most `--seconds` + 2 s, 302 s at most; a run lasts at most 60 + `--seconds` + 7 s, just over 6 minutes. The tool says "You have 60 s" with the first prompt, and "Open … for N s" when the second limit starts.
 
 **6. Prove the exits first [C4].** Pure function `locked`, asked before the first open. **[C17]** A line is "proven" only if its **latest started run** is `passed` (table below). An older pass never counts once a newer run has started.
 
@@ -230,11 +266,12 @@ The last resort is always process death; the kernel then releases the seize. The
 public struct Usage: Hashable, Codable, Sendable { public let page, id: UInt32 }
 public struct Interface: Equatable, Sendable {
   public let registryID: UInt64; public let vendor, product, location: Int?; public let transport: String?
-  public let builtIn, heldByOther: Bool; public let primary: Usage?; public let usages: [Usage]; public let elements: [Usage]; public let name: String? }
+  public let builtIn, heldByOther: Bool; public let primary: Usage?; public let usages: [Usage]; public let elements: [Usage]
+  public let descriptor: String?; public let name: String? }                  // [C22] SHA-256 of ReportDescriptor, hex; nil = not readable
 public struct GroupKey: Hashable, Codable, Sendable { public let vendor, product, location: Int?; public let transport: String? }
 public func groups(_ all: [Interface]) -> [GroupKey: [Interface]]
 public struct InterfaceShape: Hashable, Codable, Sendable {                 // [C1] survives a replug; no registry id, no location
-  public let primary: Usage?; public let usages, elements: Set<Usage>; public init(of: Interface) }
+  public let primary: Usage?; public let usages: Set<Usage>; public let descriptor: String?; public init(of: Interface) }   // [C22]
 
 public struct KeyEvent: Equatable, Sendable { public let interface: UInt64; public let usage: Usage; public let value: Int; public let ticks: UInt64 }
 public enum Edge: String, Codable, Sendable { case down, up }
@@ -273,7 +310,7 @@ JSON: `mapping` is stored as an array of pairs. `Record` as in S4: one JSON line
 
 **Raw values to actions**
 - Non-zero value = down, zero = up. A second down without an up is a repeat: counted, no action. Actions fire on **down**.
-- Ignore keyboard usages 0–3 (none and error codes) and 0xFFFFFFFF. Usages 0xE0–0xE7 are modifiers and part of the chord, never an action. Whether array fields deliver 0xFFFFFFFF or the usage as the value is live; `list --elements` and the raw log line show it.
+- Ignore keyboard usages 0–3 (none and error codes) and 0xFFFFFFFF. Usages 0xE0–0xE7 are modifiers and part of the chord, never an action. Whether array fields deliver 0xFFFFFFFF or the usage as the value is live; the lines that `learn` prints show it **[C22]**.
 - Suggested meaning (used only as a hint when learning; the owner's press decides):
 
 | Page | Usage → action |
@@ -284,14 +321,51 @@ JSON: `mapping` is stored as an array of pairs. `Record` as in S4: one JSON line
 - Key codes for the tap: PageUp 74, PageDown 79, Left 7B, Right 7C, Down 7D, Up 7E, B 0B, Period 2F, F5 60, Escape 35, Tab 30, Space 31, Return 24 (all hex, header). Consumer usages have none, so the fallback cannot swallow media keys: `tap` says so and the row is `doesn't`.
 
 **Learning.** Three presses per button from one group. A button that alternates (F5, then Escape) gets all its chords. The same chord on two buttons is an error that names both. The proven keyboard's presses are ignored.
-- **[C1]** Each press carries the registry id of the interface that sent it. `learn` looks it up in `all` and stores its shape: primary usage, set of top-level usages, set of element usages. Vendor, product and transport are in the profile; the location is not, because another port changes it. A press from an id that is not in `all` is `refused(.interfaceMissing)`; two interfaces of the group with that shape are `refused(.interfaceUnclear)`. That a device describes itself the same way after a reconnect is reasoned; if not, the answer is `interfaceMissing`, never a wrong seize.
+- **[C1]** Each press carries the registry id of the interface that sent it. `learn` looks it up in `all` and stores its shape: primary usage, set of top-level usages, digest of the report descriptor **[C22]**. Vendor, product and transport are in the profile; the location is not, because another port changes it. A press from an id that is not in `all` is `refused(.interfaceMissing)`; two interfaces of the group with that shape are `refused(.interfaceUnclear)`. That a device describes itself the same way after a reconnect is reasoned; if not, the answer is `interfaceMissing`, never a wrong seize.
 - **[C2]** `hold` holds the downs sent while Next is held. Next's own chords are dropped. Any other chord goes into `holdNext`. If it is also Previous's or Black's it **keeps that button's action**, since the two cannot be told apart, and the row 2 record's note says so; otherwise it maps to `other`. Interfaces that sent hold presses are senders too, or their keys would reach other apps.
+
+- **[C22]** The descriptor is what the device itself says about its keys, so two interfaces that differ only in their keys now differ in shape. `Registry.swift` reads it as a single property and hashes it there; the kit sees only the digest. Without a descriptor the shape is coarser, and two such interfaces are `interfaceUnclear`: a refusal. A profile stored with the old shape does not decode: "learn again". No code asks an `IOHIDDevice` for its elements, **also not after the permission is granted**: nothing needs it, and the keys show themselves when they are pressed. `list --elements` therefore shows collections and the digest's first 8 characters; how array fields behave is seen in the lines `learn` prints.
 
 **Reacquire [C9].** `held → lost` (a captured interface removed; the caller closes the others) `→ found` (the guard passed; opening) `→ held`. A failed open goes back to `lost` and is tried again after 200 ms; the fifth failure is `notReseized`, which is final for the run. A guard refusal stays in `lost` and waits for the next arrival, so a clicker whose second interface comes later is `interfaceMissing` first and opened when complete. The time limit runs on.
 
 The guard is asked inside `reacquire` for **every** `arrived`, retries included, and `open` is filled only then. The caller must: read the registry anew for each `arrived`; open only the interfaces of the step; report `opened` only if all opened, otherwise close them all and report `openFailed`; close at once anything that finishes opening in another state than `found`. The proof stays valid while the proven keyboard is present. The press is not repeated: `returned` carries the shape of the interface that was pressed, which must be one of the senders. For the first seize the session itself checks that the press was a chord of Next.
 
 **Queues.** Opened devices use one serial dispatch queue (`IOHIDDeviceSetDispatchQueue`, activate; on release `IOHIDDeviceClose`, cancel, and drop the reference only in the cancel handler, as the header demands). The tap has its own thread and run loop. Discovery uses an independent `IOHIDManager` that is never opened.
+
+### Exit harness [C21]
+
+**Why.** The tests replace signals, timers and threads with fakes, and `self-check` only reads settings back. A closure on the wrong queue would have ended the tool at the first typed line, and no check could have shown it. The harness runs what will run live, except the devices.
+
+**Structure.** `Run.swift` in `SpikeRun` holds everything `runCapture` does after `preflight`: `SystemExits`, the session, ticks, typed input, `done`, `dispatchMain`. It takes the registry, the opener, the log and `mappingSet` as arguments. `clicker-spike` passes the real ones, `exit-harness` made-up ones. There is one copy of the wiring; `exit-harness` must not have its own. `SpikeRun` and `exit-harness` never import IOKit, CoreGraphics or ApplicationServices, and `exit-harness` does not depend on `clicker-spike`, so it **cannot** open a device, create a tap or ask for a permission.
+
+**Use.** `exit-harness` without arguments runs every case one after the other, prints one line each, and exits 0 only if all are as expected. For each case it starts itself as a child:
+- in its own pseudo-terminal (`openpty`; `posix_spawn` with `POSIX_SPAWN_SETSID`; the child first takes the terminal with `TIOCSCTTY`). This is necessary: Control-C, Control-\\, Control-Z and hang-up are then real, and Swift's crash reporter appears only in a terminal;
+- the parent keeps reading the terminal, otherwise a full buffer blocks the child;
+- after 20 s it kills the child's **process group**, which includes a crash reporter, and the case has failed. It never signals any other process.
+
+A probe on macOS 26.7 confirmed the method for Control-C, Control-\\, Control-Z, hang-up, terminate and a trap, with and without the crash reporter.
+
+The child's made-up registry has a laptop keyboard and a clicker. Its opener notes each open and close in a file, "types" G, O, Return, and presses Next. The log goes to a new temporary folder, never to `runs/`; the harness has no option for another folder, so it cannot unlock anything. Records that `preflight` needs for a seize exist only in the child's memory.
+
+| Case | Trigger | Expected |
+|---|---|---|
+| `time` | None, `--seconds 5` | Ends 5 to 6 s after the run began; `fired: time`; every open closed |
+| `control-c`, `terminate`, `hangup` | Byte 0x03; SIGTERM; terminal closed | Ends within 1 s; that exit fired; every open closed |
+| the same three, during the keyboard proof | As above, before the first press | Ends within 1 s; everything closed; no row 0 record |
+| `stuck-capture` | `--exit stuck` | Forced end: exit code 1, 2 to 4 s after it got stuck; `fired: stuck` |
+| `stuck-main` | The main thread is blocked | The same, and `stuck` logged |
+| `stuck-close` | The opener never returns from close | Forced end 1 to 2 s after the request |
+| `crash` | `--exit crash` | Ended by SIGABRT within 1 s; `fired: crash` logged; no "Press space" |
+| `trap` | A Swift runtime trap on the capture queue | Ended by a signal within 1 s; no "Press space" |
+| `control-backslash` | Byte 0x1C | Ended by SIGQUIT within 1 s; no "Press space" |
+| `control-z` | Byte 0x1A | Goes on, and ends by its time limit |
+| `typed-proof`, `typed-skip` | `go` and Return typed during the proof; `skip` while learning | No trap; `skip` moves on to the next step; at the end the typed text is not left in the terminal's input |
+| `return` | The clicker leaves the registry and comes back | Closed, then opened again; the time limit still ends the run |
+| `reporter` (control) | As `trap`, but the child leaves the crash signals as they were | "Press space" **is** seen; the parent then kills it. If it is not seen, the other "no Press space" lines prove nothing and the harness says so |
+
+`time`, `control-c` and `stuck-capture` run for `exits` (shared) and for `seize` (made-up exclusive opens).
+
+**What it does not prove:** that the kernel releases a real seize, that real HID callbacks arrive on the right queue, anything about `sudo`, or anything on macOS 14 and 15. **It unlocks nothing.** The owner's runs of `exits` and `seize --exit` with the real clicker still gate every seize (C4, C17). It is a condition for starting the live stage, and it is repeated after every change to the exit code, `SpikeRun` or `CaptureSession.swift`.
 
 ### Rows, evidence, verdict
 
@@ -368,6 +442,7 @@ The sentence must not contain learned keys: the owner types `asdf asdf` without 
 | Clicker with air mouse | Mouse in the same interface: seized with it, the pointer stops during the run (caveat). Separate interface: not captured |
 | Receiver shared with a keyboard | Typing the proof on that keyboard → `isYourKeyboard`. If that keyboard is paired but unused, the seize takes it too; harmless, since another keyboard is proven. FINDINGS advises: never share a receiver |
 | Clicker on both dongle and Bluetooth | Two profiles, `C1` and `C2` |
+| Two interfaces of one clicker that differ only in their keys | Told apart by the descriptor **[C22]** |
 | Two identical clickers | `ambiguous`, or `interfaceUnclear` without a location **[C6]**: refuse, "unplug one" |
 | Long press sends another key | `holdNext`, see above |
 | Clicker repeats by itself | Down/up pairs under 250 ms apart are counted; no debounce in the spike |
@@ -383,14 +458,31 @@ The sentence must not contain learned keys: the owner types `asdf asdf` without 
 
 One branch and small pull request per unit, stacked. No attribution lines in commits.
 
-**What a coder may run:** `swift build`, `swift test`, and the tool's `--help`, `list`, `self-check`, `table`, and `note` on made-up runs in tests. **Nothing else**: not `access`, `learn`, `exits`, `listen`, `seize` or `tap`, no `sudo`, no `hidutil property --set`. `list` was checked: it reads the registry only (probe). `hidutil property --get` is allowed. Tests use fakes; they never import IOKit, open a device, create a tap or call a request or check function. Reports contain no serial numbers and no list of the owner's devices.
+**What a coder may run:** `swift build`, `swift test`, `exit-harness` **[C21]**, and the tool's `--help`, `list`, `self-check`, `table`, and `note` on made-up runs in tests. **Nothing else**: not `access`, `learn`, `exits`, `listen`, `seize` or `tap`, no `sudo`, no `hidutil property --set`. `list` was checked: it reads the registry only (probe). `hidutil property --get` is allowed. Tests use fakes; they never import IOKit, open a device, create a tap or call a request or check function. Reports contain no serial numbers and no list of the owner's devices.
 
 | Unit | Owns | Depends on | Model / effort |
 |---|---|---|---|
 | **U1 Logic and results**, then the fix round C1–C16 | `Package.swift`, `.gitignore`, `FINDINGS.md`, `Sources/ClickerKit/**` except the files of U2 and U3, their tests, `main.swift` with `table` and `note` (without outside checks) | – | Sonnet / high |
 | **U2 Registry, exits, capture** | `Sources/ClickerKit/{Exits,CaptureSession}.swift` (reuse `Exit` from `Arguments.swift`), `Sources/clicker-spike/{Registry,SystemExits,HIDCapture,Commands}.swift`, `main.swift`, tests `ExitTests`, `SessionTests`; the `heldByOther`, mapping and row 0 checks. Commands `list`, `self-check`, `access`, `learn`, `exits`, `listen`, `seize`; outside check in `note` | U1 | Opus / medium: a mistake can take the keyboard |
-| **U3 Tap** | `Sources/ClickerKit/TapMatcher.swift`, `Sources/clicker-spike/EventTap.swift`, `TapMatcherTests`; `tap`, the witness, rows 4 and 10 counts; the `tap` branches of `Commands.swift`, `main.swift` and `note`. Not the exit files | U2 | Opus / medium: it can swallow keys |
+| **U2 fix round** | C21 to C23: the files named there | U2 | Opus / medium |
+| **U3 Tap** | `Sources/ClickerKit/TapMatcher.swift`, `Sources/clicker-spike/EventTap.swift`, `TapMatcherTests`; `tap`, the witness, rows 4 and 10 counts; the `tap` branches of `Commands.swift`, `main.swift` and `note`; **and exactly the edits below [C24]** | U2 fix round | Opus / medium: it can swallow keys |
 | **U4 CoreHID attempt** | Only after live row 3, see above | live stage | Sonnet / medium |
+
+**U3's edits in U2's files [C24].** Everything not listed stays as it is.
+
+| File | U3 may | U3 may not |
+|---|---|---|
+| `Exits.swift` | Add `case tap` to `Watched`; give `ExitGuard.armed` the list of threads to watch, `main` and `capture` always, `tap` only for a run with a tap or witness | Change `tick`, `request`, `beginRun`, `released`, `beat`, any constant, `TimeLimit`, `SignalRules`, `EndCause`. A tap that the system disabled ends the run as `.failed("…")` |
+| `SpikeRun/SystemExits.swift` | Add the tap thread with its run loop, and beats on it | Change signals, timer, the other beats, `exitProcess` |
+| `SpikeRun/Run.swift` | Pass the tap through | Anything else |
+| `CaptureSession.swift` | Add an optional `tap` (protocol, implemented in `EventTap.swift`) to `Surroundings`; in `release()` **one** call that disables and removes the tap, before the devices are closed and after the exit is logged; a `beginTap`; in `hasBegun` include the tap in "seen at the start"; hand presses of clicker and keyboard to matcher and witness in `count` and `keyboardKey`; add `witness`, `witnessAll` and row 10 in `writeResults`; replace `isExclusive` by a new `takesKeys` (seize **or** swallowing tap) where a physical keyboard is demanded and where row 3 is not meant | Change `open`, `openAll`, `close`, `openOptions`, `SeizePermit`, `beginSeize`, `judgeSeize`, `seizeAgain`, or the proof |
+| `Preflight.swift` | Add the kind `tap(swallow:exit:)`, the 10 s cap for its `--exit`, and for `--swallow` the check for Accessibility (`IOHIDCheckAccess` with `kIOHIDRequestTypePostEvent`: checks only). Missing: exit 3, before any tap is created | Change the order or the other branches |
+| `Outside.swift` | Nothing: `clientsLeft` already takes clients **and** taps; the caller adds the taps for `tap/…` | – |
+| `World.swift`, `exit-harness` | Add a made-up tap; the cases `stuck-tap`, and `time` for `tap --swallow` | Loosen an existing case |
+
+Rules for the swallowing tap: it needs the guard's answer (`mayCapture`, fresh reading) like a seize, in a `SwallowPermit` that only this answer makes; the option that can discard events appears at **one** place, for such a permit; `started` is logged before the tap is created; it is created after `beginRun`. If the clicker leaves, the run ends: no swallowing without a clicker. The witness is always listen-only; if it cannot be created the run goes on without the key `witness`, but if its thread gets stuck the watchdog ends the run.
+
+**These must stay green, assertions unchanged:** all of `SessionTests` (above all `thereIsOnePlaceThatOpensADevice`, `aSharedOpenNeverCarriesTheSeizeOption`, `onlyTheClickerIsSeizedAndOnlyAfterItsKeyIsUp`, `withoutTheProvenKeyboardEverythingIsReleased`), `ExitTests`, `UnlockTests`, `ExitResultTests`, `GuardTests`, `ReacquireTests`, and every harness case. One allowed change: tests that go through `Watched.allCases` take the threads watched in their run, and gain a case for `tap`.
 
 **U1 tests.** Groups: a mouse with two keyboard interfaces, a clicker with two interfaces, missing location. Guard: every refusal; `Built-In` on only one interface of a group; the built-in keyboard with vendor absent; a dongle that is also the keyboard; two matches; an accepted USB, Bluetooth and BLE clicker. Proof: one group; two groups; incomplete word. Decoder: down/up, repeat, modifier chord, usages 0–3 and 0xFFFFFFFF, consumer keys, unplugged while held. Learning: all problems, alternating button, hold. Reacquire: normal, ambiguous on return, five failures, guard refuses on return. Latency statistics for 0, 1 and 100 values; ticks to ms with 125/3. Verdict and conditions: `user` fails and `root` passes gives two lines; an unmeasured run does not hide a result; row 4 without a control run. Records contain no path; `|` is escaped.
 
@@ -408,7 +500,9 @@ One branch and small pull request per unit, stacked. No attribution lines in com
 
 **U2 tests** (fakes for clock, exits, device opener, registry). Nothing is opened without permission. The guard is asked before every exclusive open. `exclusiveAccess` leads to close. A shared open never has the seize option. Release happens once for each cause; proven keyboard lost → release. A limit of 0, 4 or 301 is refused; 10 s cap before the proof. A silent HID queue or main thread → forced exit. Root refused for all but `seize`. Row 0: see C5 and C17: the start record is written before the open, a failed write opens nothing, a killed run leaves `noEnd`. If the second of two opens fails, the first is closed. A stale open is closed. The guard gets a fresh registry reading each time. A mapping without `--mapped`, and the reverse, are refused.
 
-**U3 tests.** Swallowed only with a matching HID press; press from the laptop alone passes; both at once: only one is swallowed; HID report 10 ms late: swallowed; 25 ms late: passed; key up follows its key down; extra modifier passes; disabled by the system → ends, never re-enabled; the default is listen-only.
+**U3 tests.** Swallowed only with a matching HID press; press from the laptop alone passes; both at once: only one is swallowed; HID report 10 ms late: swallowed; 25 ms late: passed; key up follows its key down; extra modifier passes; disabled by the system → ends, never re-enabled; the default is listen-only. **[C24]** The tap is stopped once for every cause, before the devices are closed; a tap thread that is silent for 2 s ends the process; a swallowing tap without a guard's answer cannot be made; clicker gone → ended; no Accessibility → exit 3 and no tap; a run without tap does not watch the tap thread.
+
+**U2 fix round tests.** C22: two keyboard interfaces with different descriptors: only the sender is seized; the same descriptor twice, or none: `interfaceUnclear`; a changed descriptor on return: `interfaceMissing`; an old profile file: learn again. C23: at 60 s without proof the run ends with nothing ever opened exclusively; with the longest run every exclusive open and its close lie within `--seconds`.
 
 **Acceptance, each unit**
 ```
@@ -417,6 +511,8 @@ swift test --package-path Spikes/clicker-capture
 Spikes/clicker-capture/.build/debug/clicker-spike table       # every line "not run"
 Spikes/clicker-capture/.build/debug/clicker-spike list        # U2: built-in keyboard and trackpad: "refused: builtIn"
 Spikes/clicker-capture/.build/debug/clicker-spike self-check  # U2: "devices opened by this process: 0"
+Spikes/clicker-capture/.build/debug/exit-harness              # from the U2 fix round on: exit 0, twice in a row; afterwards no exit-harness or swift-backtrace process of it is left, and runs/ is unchanged
+grep -rnE "import (IOKit|CoreGraphics|ApplicationServices|AppKit|Carbon)" Spikes/clicker-capture/Sources/{ClickerKit,SpikeRun,exit-harness}   # nothing
 scripts/test.sh                                               # still passes
 grep -rn "IOHIDManagerOpen(" Spikes/clicker-capture/Sources   # nothing
 grep -rn "kIOHIDOptionsTypeSeizeDevice" Spikes/clicker-capture/Sources   # U2: exactly one place, behind the guard
@@ -428,13 +524,14 @@ Before the live stage a fresh reviewer reads the guard, the exits and the tap ru
 
 **If a `shared` exit line can no longer be repeated** (its latest run did not pass and the clicker has since been learned on another transport, or is gone), it blocks every seize. This errs on the safe side. The only way to clear it is to empty `runs/` and prove the exits again (added by the orchestrator after U1 round 3, 2026-12-22).
 
-You need the clicker, its cable or pairing, and TextEdit with an empty document. Save your work; quit Karabiner and Logi Options+. `T` is the tool's path. **If anything seems stuck: Control-C, or close the Terminal window with the mouse, or wait. Every run ends by itself after at most 5 minutes, at first after 10 seconds.** After each run, use the `note` line it prints.
+You need the clicker, its cable or pairing, and TextEdit with an empty document. Save your work; quit Karabiner and Logi Options+. `T` is the tool's path. **If anything seems stuck: Control-C, or close the Terminal window with the mouse, or wait. Every run ends by itself.** You have 60 seconds to type `go` and press Next; until then nothing is taken from any other app. Then the run lasts the `--seconds` you gave: at first at most 10 seconds, never more than 5 minutes. In total that is just over 6 minutes at most **[C23]**. After each run, use the `note` line it prints.
 
+0. The coder or reviewer has run `exit-harness` on this build, and all cases passed **[C21]**. If not, do not start.
 1. `T access --ask`. Allow **Terminal** in System Settings → Privacy & Security → Input Monitoring, restart Terminal, run `T access`.
 2. `T list`. Plug in or pair the clicker, `T list` again: a new group. The Mac's own keyboard must say `refused: builtIn`. **If not, stop.**
 3. `T learn C1`. Answer rows 1 and 2.
 4. Exits, clicker open but not seized: `T exits C1 --exit time --seconds 5`, then `stuck`, `crash`, `control-c`, `terminate` (the tool prints the `kill` line for a second window), `hangup` (close the window). `T note 0 yes|no` after each, before the next run **[C17]**. **If one says `doesn't`, stop.**
-5. Control run: `T listen C1`, TextEdit in front, 10 presses, then type `asdf asdf` on the laptop. The cursor should move; that is expected here.
+5. Wake the clicker first (press a button): `listen` refuses while it is asleep. Control run: `T listen C1`, TextEdit in front, 10 presses, then type `asdf asdf` on the laptop. The cursor should move; that is expected here.
 6. Seize without root: `T seize C1 --seconds 10`. "Not privileged" is the expected answer for a keyboard clicker; it is a result, not a fault. If it **works**, leave out `sudo` in steps 7 to 9.
 7. If you agreed to question 1 **[C4]**: `sudo T seize C1 --exit time --seconds 10`, then `--exit stuck`, `control-c`, `hangup`. After each: does the clicker work in TextEdit again? `T note 0 yes|no`. **If one says `doesn't`, stop.** Until all four pass, longer runs are refused.
 8. `sudo T seize C1`: 30 presses with TextEdit in front while you type `asdf asdf` again and again on the laptop (no key the clicker uses), then 10 presses with Finder in front. Answer rows 4, 5 and 6, the last with `--pressed 40`.
@@ -478,5 +575,10 @@ None blocks the static stage; 4 blocks the live stage.
 - Whether event and HID timestamps are close enough for the 50 ms rule; `tap` logs the differences.
 - Whether CoreHID can seize a keyboard without root.
 - What transport Karabiner's virtual keyboard states, whether its hold on a device shows in `ClientOptions`, and what its device setting is called. If neither shows, the kernel's `exclusiveAccess` is what is left.
-- Whether a clicker describes its interfaces identically after a reconnect.
+- Whether a clicker describes its interfaces identically after a reconnect, and whether every clicker's descriptor is readable (it was for all devices here).
 - Whether `sudo` passes Control-C and the hang-up on to the tool (rows `seized-root/…`).
+
+## Changes after U2 round 2 (orchestrator, 2026-12-22)
+
+- **C26, stuck cases, lower bound.** The watchdog counts from the last beat, which can be up to 0.25 s before the thread got stuck, so the forced end may come just under 2 s after it. The harness accepts 1.7 to 4 s for `stuck-main` and 2.7 to 5 s from the open for `stuck-capture` (the thread gets stuck 1 s after the open). This replaces "2 to 4 s" in C21's table.
+- **C27, harness shape, confirmed as built.** A small process between the parent and the tool owns the terminal, as a shell does, and passes hang-up on. SIGILL, SIGSEGV, SIGBUS and SIGFPE have their own cases (raised, not caused by a real fault): 26 cases in all.
