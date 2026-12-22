@@ -9,6 +9,7 @@ xcuserdata/
 .build/
 .swiftpm/
 Package.resolved
+Spikes/*/runs/
 # Claude Code local state
 .claude/settings.local.json
 .claude/worktrees/
@@ -18,3 +19,7 @@ Package.resolved
 *.mobileprovision
 *.provisionprofile
 .env
+.env.*
+*.p8
+*.pem
+*.key
