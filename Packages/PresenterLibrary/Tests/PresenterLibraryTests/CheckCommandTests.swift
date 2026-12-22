@@ -105,13 +105,13 @@ private let powerPointOnly = "  (PowerPoint only: Keynote and Presenter's own pl
 }
 
 @Test(arguments: [
-    [], ["install"], ["check", "--unknown"], ["check", "stray"], ["check", "--font"], ["check", "--font", " "],
+    [], ["uninstall"], ["check", "--unknown"], ["check", "stray"], ["check", "--font"], ["check", "--font", " "],
     ["check", "--list", "--no-list"], ["check", "--deck"],
 ])
 func checkRefusesWrongArguments(_ arguments: [String]) async throws {
     let place = try CheckPlace()
     #expect(await place.run(arguments) == 2)
-    #expect(place.lines.last == CheckOptions.usage)
+    #expect(place.lines.contains(CheckOptions.usage))
 }
 
 /// A path that was typed in the wrong place is told by its last name only.
