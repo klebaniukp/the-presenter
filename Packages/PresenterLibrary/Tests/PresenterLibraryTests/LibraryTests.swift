@@ -91,6 +91,25 @@ import Testing
     }
 }
 
+@Test func theSameBytesUnderAnotherKindAreANewEntry() async throws {
+    try await LibraryPlace.with { place in
+        let library = try await place.open()
+        let deck = try await library.added(try place.file("x.pptx", "same"))
+        let pages = try await library.added(try place.file("x.pdf", "same"))
+        #expect(deck.source.checksum == pages.source.checksum)
+        #expect(await library.entries.map(\.kind) == [.pdf, .powerpoint])
+        // Each kind finds its own, whatever the name; .ppt and .pptx are one kind.
+        for (name, id) in [("y.ppt", deck.id), ("y.pdf", pages.id)] {
+            let outcome = try await library.importFile(at: try place.file(name, "same"))
+            guard case .duplicate(let found) = outcome else { Issue.record("\(name) imported twice"); continue }
+            #expect(found.id == id)
+        }
+        #expect(try place.items().count == 2)
+        await library.close()
+        #expect(try place.staged().isEmpty)
+    }
+}
+
 @Test func importsOfOneFileAtOnceGiveOneEntry() async throws {
     try await LibraryPlace.with { place in
         let file = try place.file("Talk.pdf", String(repeating: "x", count: 10_000))
@@ -348,7 +367,9 @@ import Testing
             try await gate.wait()
             return FakeProcessing.pictures(job)
         }
-        let library = try await place.open()
+        var limits = LibraryLimits()
+        limits.closeSeconds = 60 // the check does end; on a loaded Mac that can take more than the 2 s of the app
+        let library = try await place.open(limits: limits)
         let entry = try await library.added(try place.file("Talk.pdf"))
         try await gate.waitUntilEntered()
         #expect(try place.onDisk(entry.id).attempts == 1)

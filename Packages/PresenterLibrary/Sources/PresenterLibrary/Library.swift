@@ -58,7 +58,7 @@ public actor Library {
 
     /// Opens or makes the library at `root`. Nothing is checked until `resumeUnfinished`.
     public static func open(root: URL) async throws(LibraryError) -> Library {
-        try await open(root: root, limits: LibraryLimits(), processor: NoProcessing())
+        try await open(root: root, limits: LibraryLimits(), processor: EntryProcessor())
     }
 
     static func open(root: URL, limits: LibraryLimits, processor: any EntryProcessing, abandoned: AbandonedWork = .shared,
@@ -173,7 +173,8 @@ public actor Library {
     // MARK: Import
 
     /// Copies the file or folder at `url` into the library. Either all of it becomes an entry, or nothing is left. A file
-    /// that is there already is not kept twice. `progress` is called on a background thread, a few times a second.
+    /// that is there already, as the same kind, is not kept twice. `progress` is called on a background thread, a few
+    /// times a second.
     public func importFile(at url: URL, progress: @escaping @Sendable (Double) -> Void) async throws(ImportError) -> ImportOutcome {
         guard !isClosed else { throw .libraryNotWritable }
         let work = UUID()
@@ -248,7 +249,9 @@ public actor Library {
     private func commit(_ record: LibraryRecord, from work: UUID) throws(ImportError) -> ImportOutcome {
         // A cancel that came after the last piece was copied.
         guard !Task.isCancelled, !isClosed else { throw .cancelled }
-        if let known = order.first(where: { records[$0]?.source.checksum == record.source.checksum }), let entry = entry(known) {
+        // The same bytes under another kind are another entry: they play differently.
+        let isSame = { (known: LibraryRecord) in known.source.checksum == record.source.checksum && known.kind == record.kind }
+        if let known = order.first(where: { records[$0].map(isSame) == true }), let entry = entry(known) {
             LibraryLog.logger.notice("import is a duplicate of \(known.log, privacy: .public)")
             return .duplicate(entry)
         }
@@ -579,14 +582,6 @@ struct LibrarySystem: Sendable {
 
     var copier = FileCopier.System()
     var step: @Sendable (Step) -> Void = { _ in }
-}
-
-/// Until the checks exist: every entry stays unchecked.
-private struct NoProcessing: EntryProcessing {
-    func process(_ job: ProcessingJob) async throws(CancellationError) -> ProcessingOutcome {
-        ProcessingOutcome(report: PreflightReport(issues: [], isComplete: false), slideCount: nil, safe: .none,
-                          safeSlideCount: 0, thumbnailCount: 0)
-    }
 }
 
 extension ProcessingOutcome {
