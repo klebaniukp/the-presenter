@@ -201,6 +201,75 @@ private let quarterColours: [Pixel] = [.red, .green, .blue, .white]
         for page in [0, 2, 3] { #expect(await source.notes(for: page) == nil) }
     }
 
+    // MARK: Much comment text
+
+    /// `pages` pages that each list one comment of `length` characters `times` times.
+    private func commented(pages: Int, times: Int = 1, length: Int) throws -> URL {
+        let kids = (0..<pages).map { "\($0 + 3) 0 R" }.joined(separator: " ")
+        let references = String(repeating: "\(pages + 3) 0 R ", count: times)
+        let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Annots [\(references)] >>"
+        try TestPDFs.writeRaw(file(), objects: [
+            "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [\(kids)] /Count \(pages) >>",
+        ] + Array(repeating: page, count: pages) + [
+            "<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents (\(String(repeating: "n", count: length))) >>",
+        ])
+        return file()
+    }
+
+    @Test func aDocumentFullOfHeldTextIsOpenedAgain() async throws {
+        // Three pages hold 12 million units, over the limit of 10; two hold 8.
+        let source = try await opened(try commented(pages: 5, length: 4_000_000))
+        let size = PixelSize(width: 100, height: 100)
+        let first = await source.documentIdentity()
+        for page in [1, 1, 2, 2, 3] { // a page counts once
+            _ = try await source.render(page, fitting: size)
+            #expect(await source.documentIdentity() == first, "page \(page)")
+        }
+        #expect(try await source.render(4, fitting: size).width == 100)
+        #expect(await source.documentIdentity() != first)
+        #expect(await source.notes(for: 5)?.utf8.count == PDFPageSource.notesLength)
+    }
+
+    @Test func littleTextKeepsTheDocument() async throws {
+        let source = try await opened(try commented(pages: 5, length: 1_000))
+        let first = await source.documentIdentity()
+        for page in 1...5 {
+            #expect(await source.notes(for: page)?.count == 1_000)
+        }
+        #expect(await source.documentIdentity() == first)
+    }
+
+    @Test func theJoinedCommentsOfAPageAreBounded() async throws {
+        let source = try await opened(try commented(pages: 1, times: 5, length: 400_000))
+        let notes = try #require(await source.notes(for: 1))
+        #expect(notes.unicodeScalars.count == PDFPageSource.notesLength)
+        #expect(notes.split(separator: "\n").map(\.count) == [400_000, 400_000, 199_998])
+    }
+
+    // MARK: Priority
+
+    @Test(.timeLimit(.minutes(1))) func theShowDrawsAtItsOwnPriorityUnlessAskedForLess() async throws {
+        let url = file()
+        try TestPDFs.write(url, media: CGRect(x: 0, y: 0, width: 200, height: 100))
+        func source(of player: PagedPlayer) throws -> PDFPageSource {
+            try #require(Mirror(reflecting: player).descendant("source") as? PDFPageSource)
+        }
+        let size = CGSize(width: 100, height: 100)
+        let show = try source(of: PagedPlayer.pdf(url: url, outputSize: size))
+        let beside = try source(of: PagedPlayer.pdf(url: url, outputSize: size, qos: .utility))
+
+        #expect(PDFPageSource(url: url).queue.qos == .userInitiated)
+        #expect(show.queue.qos == .userInitiated && beside.queue.qos == .utility)
+        // As the thread that draws has it, when the caller is of low priority itself. Awaiting the task's value would
+        // raise its priority to the test's.
+        let running = await withCheckedContinuation { answer in
+            _ = Task.detached(priority: .utility) {
+                answer.resume(returning: (await show.runningQoS(), await beside.runningQoS()))
+            }
+        }
+        #expect(running == (QOS_CLASS_USER_INITIATED, QOS_CLASS_UTILITY))
+    }
+
     // MARK: Failures
 
     private func expectRefused(_ url: URL, as error: PlayerError, sourceLocation: SourceLocation = #_sourceLocation) async {
@@ -289,4 +358,10 @@ private let quarterColours: [Pixel] = [.red, .green, .blue, .white]
         #expect(await iterator.next() == .ended)
         try shows(3)
     }
+}
+
+private extension PDFPageSource {
+    func documentIdentity() -> ObjectIdentifier? { document.map(ObjectIdentifier.init) }
+    /// Of the thread this actor runs on.
+    func runningQoS() -> qos_class_t { qos_class_self() }
 }

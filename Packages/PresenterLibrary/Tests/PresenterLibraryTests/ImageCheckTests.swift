@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import PresenterPlayers
 import Testing
 import UniformTypeIdentifiers
 @testable import PresenterLibrary
@@ -150,10 +151,36 @@ func dataAfterTheEndOfAnImageIsNotACut(format: PictureFormat) throws {
     #expect(try issues(of: data, limits: limits) == [.imageHuge])
 }
 
-@Test func onlyTheFirstOfSeveralPicturesIsShown() throws {
-    let pictures = try [TestPictures.picture(width: 32, height: 32), TestPictures.picture(width: 32, height: 32)]
-    #expect(try issues(of: TestPictures.file(.gif, pictures: pictures)) == [.imageAnimated])
-    #expect(try issues(of: TestPictures.file(.tiff, pictures: pictures)) == [.imageAnimated])
+/// A red picture and then a green one, drawn by the player as on the stage.
+@Test @MainActor func onlyTheFirstOfSeveralPicturesIsShown() async throws {
+    let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+    func context(_ side: Int) throws -> CGContext {
+        try #require(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                               bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    }
+    let pictures = try [(1.0, 0.0), (0, 1)].map { red, green in
+        let canvas = try context(32)
+        canvas.setFillColor(CGColor(srgbRed: red, green: green, blue: 0, alpha: 1))
+        canvas.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+        return try #require(canvas.makeImage())
+    }
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+
+    for (type, ext) in [(UTType.gif, "gif"), (.tiff, "tiff")] {
+        let url = try file(TestPictures.file(type, pictures: pictures), in: folder, as: ext)
+        #expect(checkImage(url) == [.imageAnimated])
+
+        let player = PagedPlayer.images(url: url, outputSize: CGSize(width: 32, height: 32))
+        defer { player.stop() }
+        try await player.preload()
+        #expect(player.slideCount == 1)
+        let shown = try context(1)
+        shown.draw(try #require(await player.image(for: 1, maxPixelSize: 32)),
+                   in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let pixel = try #require(shown.data).assumingMemoryBound(to: UInt8.self)
+        #expect(pixel[0] > 200 && pixel[1] < 60, "\(ext): red \(pixel[0]), green \(pixel[1])")
+    }
 }
 
 @Test(.timeLimit(.minutes(1)))

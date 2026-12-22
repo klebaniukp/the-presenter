@@ -14,7 +14,7 @@ struct PPTXCheck: Sendable {
     private static let namedFonts = 10
     private static let namedSlides = 10
     /// What an extracted video may be called. The player goes by the extension.
-    private static let videoExtensions = ["mp4", "m4v", "mov", "avi", "mpg", "mpeg"]
+    private static let videoExtensions = ["mp4", "m4v", "mov", "avi", "mpg", "mpeg", "3gp", "3g2"]
     private static let windowsExtensions: Set<String> = ["wmv", "asf", "wma"]
     /// The first 16 bytes of an ASF file, which WMV and WMA are.
     private static let asfHeader: [UInt8] = [0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11,
@@ -54,7 +54,7 @@ struct PPTXCheck: Sendable {
 
     /// The check is not complete when a part of the deck was not looked at.
     private static func report(_ issues: [PreflightIssue], isTimedOut: Bool = false) -> PreflightReport {
-        let unfinished = [damaged, suspicious, partlyChecked, .checkTimeout].map(\.id)
+        let unfinished = [damaged, suspicious, partlyChecked, .checkTimeout].map(\.id) + [videoUncheckedID]
         return PreflightReport(issues: issues,
                                isComplete: !isTimedOut && !issues.contains { unfinished.contains($0.id) })
     }
@@ -135,10 +135,11 @@ struct PPTXCheck: Sendable {
 
     private static func issues(of facts: PPTXFacts, fonts: FontCatalogue) -> [PreflightIssue] {
         var issues: [PreflightIssue] = []
+        let hidden = hiddenNumbers(facts)
         func add(_ found: PreflightIssue, on slides: some Sequence<Int> = []) {
             var issue = found
             issue.slides = slides.sorted()
-            issues.append(issue)
+            issues.append(ofHidden(issue, hidden))
         }
         let slides = facts.outline.slides
         let numbered = slides.enumerated().map { (number: $0.offset + 1, slide: $0.element) }
@@ -161,17 +162,38 @@ struct PPTXCheck: Sendable {
         let gone = videoOrSound + [links[.image]].compactMap(\.self)
         if !gone.isEmpty || !facts.brokenVideoSlides.isEmpty {
             var issue = mediaLinked
-            if !videoOrSound.isEmpty || !facts.brokenVideoSlides.isEmpty { issue.severity = .red }
+            // A kind with no slide is linked from somewhere else in the deck, which is not known to be hidden.
+            if !facts.brokenVideoSlides.isSubset(of: hidden)
+                || videoOrSound.contains(where: { $0.isEmpty || !$0.isSubset(of: hidden) }) {
+                issue.severity = .red
+            }
             add(issue, on: gone.reduce(into: facts.brokenVideoSlides) { $0.formUnion($1) })
         }
+        if !facts.missingMediaSlides.isEmpty { add(mediaMissing, on: facts.missingMediaSlides) }
         if let other = links[.other] { add(linked, on: other) }
         if facts.hasMacros { add(macros) }
 
         let crowded = numbered.filter { $0.slide.videos.count > safeModeVideos }.map(\.number)
         if !crowded.isEmpty { add(manyVideos, on: crowded) }
-        let hidden = numbered.filter(\.slide.isHidden).map(\.number)
-        if !hidden.isEmpty { add(hiddenSlides(hidden.count), on: hidden) }
+        if !hidden.isEmpty {
+            var note = hiddenSlides(hidden.count)
+            note.slides = hidden.sorted()
+            issues.append(note) // as it is: it says itself that the slides are hidden
+        }
         return issues
+    }
+
+    private static func hiddenNumbers(_ facts: PPTXFacts) -> Set<Int> {
+        Set(facts.outline.slides.enumerated().filter(\.element.isHidden).map { $0.offset + 1 })
+    }
+
+    /// What concerns hidden slides alone is no reason for red. It is still told, as a hidden slide can be jumped to.
+    private static func ofHidden(_ found: PreflightIssue, _ hidden: Set<Int>) -> PreflightIssue {
+        guard !found.slides.isEmpty, hidden.isSuperset(of: found.slides) else { return found }
+        var issue = found
+        if issue.severity == .red { issue.severity = .amber }
+        issue.text += found.slides.count == 1 ? " The slide is hidden." : " The slides are hidden."
+        return issue
     }
 
     // MARK: Videos and sounds
@@ -199,13 +221,26 @@ struct PPTXCheck: Sendable {
         func add(_ issue: PreflightIssue) { if !issues.contains(issue) { issues.append(issue) } }
         var found: [PreflightIssue] = [] // of the video checks, each kind once, in the order found
         var foundOn: [String: Set<Int>] = [:] // their slides, by text
+        var uncheckedOn: Set<Int> = [] // with a video of a format that is not looked at
+        let hidden = Self.hiddenNumbers(deck.facts)
         var isTimedOut = false
         var checked = 0
         let end = ContinuousClock.now + .seconds(limits.pptxVideoSeconds)
+        /// The loop ends at the video at `index`: the ones after it are told of, with their slides.
+        func leaveTheRest(after index: Int) {
+            let left = videos.dropFirst(index + 1)
+            guard !left.isEmpty else { return }
+            var issue = Self.videosLeft
+            issue.slides = left.reduce(into: Set<Int>()) { $0.formUnion(shown[$1] ?? []) }.sorted()
+            add(Self.ofHidden(issue, hidden))
+        }
 
         for (index, part) in videos.enumerated() {
-            guard let fileExtension = Self.videoExtensions.first(where: { $0 == Self.fileExtension(part) }),
-                  let entry = deck.reader.entry(named: part) else {
+            guard let fileExtension = Self.videoExtensions.first(where: { $0 == Self.fileExtension(part) }) else {
+                uncheckedOn.formUnion(shown[part] ?? [])
+                continue
+            }
+            guard let entry = deck.reader.entry(named: part) else {
                 add(Self.partlyChecked)
                 continue
             }
@@ -225,6 +260,11 @@ struct PPTXCheck: Sendable {
                 throw CancellationError()
             } catch {
                 add(Self.issue(for: error))
+                // A write that stalled has left its thread behind: no other video is tried.
+                if error is BlockingError {
+                    leaveTheRest(after: index)
+                    break
+                }
                 continue
             }
             if isWindows {
@@ -238,7 +278,8 @@ struct PPTXCheck: Sendable {
             let results = await videoCheck(file, videoLimits, abandoned)
             // A cancelled check finds nothing, which is not the same as a good video.
             if Task.isCancelled { throw CancellationError() }
-            if results.contains(.checkTimeout) {
+            let isLate = results.contains(.checkTimeout)
+            if isLate {
                 if videoLimits.openSeconds < limits.openSeconds {
                     add(Self.partlyChecked)
                     break
@@ -250,13 +291,22 @@ struct PPTXCheck: Sendable {
                 foundOn[result.text, default: []].formUnion(shown[part] ?? [])
             }
             job.progress(0.5 + 0.5 * Double(index + 1) / Double(videos.count))
+            // Its thread is still at work. Each further video of this kind would leave one more behind, and after
+            // `abandonedThreads` of them the library checks nothing until a restart.
+            if isLate {
+                leaveTheRest(after: index)
+                break
+            }
         }
 
-        for result in found { add(Self.video(result, on: foundOn[result.text] ?? [])) }
+        for result in found { add(Self.video(result, on: foundOn[result.text] ?? [], hidden: hidden)) }
+        if !uncheckedOn.isEmpty { add(Self.videoUnchecked(on: uncheckedOn, hidden: hidden)) }
         if !windows.isEmpty {
             var issue = Self.videoFormat
             issue.slides = windows.reduce(into: Set<Int>()) { $0.formUnion(slides[$1] ?? []) }.sorted()
-            add(issue)
+            // Also used from somewhere that is not a slide: not known to be hidden.
+            let isElsewhere = windows.contains { slides[$0]?.isEmpty != false }
+            add(isElsewhere ? issue : Self.ofHidden(issue, hidden))
         }
         return (issues, isTimedOut)
     }
@@ -301,11 +351,17 @@ extension PPTXCheck {
         "The deck is built in an unusual way and was not checked. Open it in PowerPoint and save it again.")
     static let partlyChecked = issue(
         "pptx.partly-checked", .amber, "The deck is too large to be checked fully. Test it before the show.")
+    static let videosLeft = issue(
+        "pptx.partly-checked", .amber,
+        "A video in this deck could not be checked in time, so the videos after it were not checked.")
     static let empty = issue("pptx.empty", .red, "The deck has no visible slides.")
     /// Red when a video or a sound is among them.
     static let mediaLinked = issue(
         "pptx.media-linked", .amber,
         "Some media are not in the file and will not play. Ask for the deck with media included.")
+    static let mediaMissing = issue(
+        "pptx.media-linked", .amber,
+        "Some sounds or pictures are missing from the file. Ask for the deck with media included.")
     static let linked = issue(
         "pptx.links", .amber, "The deck is linked to other files and PowerPoint may ask to update them.")
     static let macros = issue("pptx.macros", .amber, "The deck contains macros and PowerPoint may ask about them.")
@@ -327,13 +383,25 @@ extension PPTXCheck {
         issue("pptx.hidden", .note, count == 1 ? "1 hidden slide is skipped." : "\(count) hidden slides are skipped.")
     }
 
-    /// What the video checks found, with the slides named in the text.
-    static func video(_ found: PreflightIssue, on slides: Set<Int>) -> PreflightIssue {
+    private static let videoUncheckedID = "pptx.video-unchecked"
+
+    /// A video whose extension is not among `videoExtensions`.
+    static func videoUnchecked(on slides: Set<Int>, hidden: Set<Int> = []) -> PreflightIssue {
+        let found = issue(videoUncheckedID, .amber,
+                          "this video's format cannot be checked here and may not play; convert it to MP4.")
+        return video(found, on: slides, hidden: hidden, id: videoUncheckedID)
+    }
+
+    /// What the video checks found, with the slides named in the text. Of hidden slides alone it is not red.
+    static func video(_ found: PreflightIssue, on slides: Set<Int>, hidden: Set<Int> = [],
+                      id: String = "pptx.video") -> PreflightIssue {
         let sorted = slides.sorted()
         let named = sorted.prefix(namedSlides).map(String.init).joined(separator: ", ")
         let more = sorted.count > namedSlides ? " and \(sorted.count - namedSlides) more" : ""
-        let word = sorted.count == 1 ? "slide" : "slides"
-        return issue("pptx.video", found.severity, "On \(word) \(named)\(more): \(found.text)")
+        let isHidden = !slides.isEmpty && slides.isSubset(of: hidden)
+        let word = (isHidden ? "hidden " : "") + (sorted.count == 1 ? "slide" : "slides")
+        let severity = isHidden && found.severity == .red ? .amber : found.severity
+        return issue(id, severity, "On \(word) \(named)\(more): \(found.text)")
     }
 
     private static func issue(_ id: String, _ severity: IssueSeverity, _ text: String) -> PreflightIssue {

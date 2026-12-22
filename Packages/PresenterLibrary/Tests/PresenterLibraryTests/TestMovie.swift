@@ -13,9 +13,10 @@ struct TestMovie {
     enum Layout { case indexLast, indexFirst, fragmentedMP4 }
 
     /// The first frame comes `lead` seconds after the clip begins, and with `sound` silence fills the clip from its
-    /// beginning.
+    /// beginning, in `soundTracks` tracks.
     func clip(frames: Int = 15, framesPerSecond: Int32 = 30, codec: AVVideoCodecType = .h264, side: Int = 64,
-              layout: Layout = .indexLast, lead: Double = 0, sound: Bool = false) async throws -> URL {
+              layout: Layout = .indexLast, lead: Double = 0, sound: Bool = false,
+              soundTracks: Int = 1) async throws -> URL {
         let url = folder.appendingPathComponent("\(UUID().uuidString).\(layout == .fragmentedMP4 ? "mp4" : "mov")")
         let writer = try AVAssetWriter(outputURL: url, fileType: layout == .fragmentedMP4 ? .mp4 : .mov)
         writer.shouldOptimizeForNetworkUse = layout == .indexFirst
@@ -34,14 +35,17 @@ struct TestMovie {
         let start = CMTime(seconds: lead, preferredTimescale: 600)
         let end = start + CMTime(value: CMTimeValue(frames), timescale: framesPerSecond)
         let silence = sound ? try Self.silence(seconds: end.seconds) : nil
-        let soundInput = AVAssetWriterInput(mediaType: .audio, outputSettings: nil,
-                                            sourceFormatHint: silence?.formatDescription)
-        if sound { writer.add(soundInput) }
+        let soundInputs = (0..<(sound ? soundTracks : 0)).map { _ in
+            AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: silence?.formatDescription)
+        }
+        soundInputs.forEach(writer.add)
         guard writer.startWriting() else { throw writer.error ?? Failed(what: "start writing") }
         writer.startSession(atSourceTime: .zero)
         if let silence {
-            guard soundInput.append(silence) else { throw writer.error ?? Failed(what: "append sound") }
-            soundInput.markAsFinished()
+            for soundInput in soundInputs {
+                guard soundInput.append(silence) else { throw writer.error ?? Failed(what: "append sound") }
+                soundInput.markAsFinished()
+            }
         }
         let limit = ContinuousClock.now + .seconds(10)
         for frame in 0..<frames {

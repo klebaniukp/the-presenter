@@ -67,4 +67,12 @@ struct LibraryLimits: Sendable {
     var slowPageSeconds: TimeInterval = 2 // over this a slide is slow to draw
     var widePageRatio = 2.3 // width to height, from which a page may hold speaker notes beside the slide
     var whiteLevel: UInt8 = 250 // red, green and blue from here up count as white
+    // Speaker notes are kept in memory until the deck's manifest is written, and safe mode reads all of it. Long real
+    // notes are a few thousand characters a slide.
+    var slideNoteBytes = 20_000 // of UTF-8, of one slide
+    var deckNoteBytes = 4_000_000 // of all slides together: 2,000 bytes on each of 2,000 slides
+    // One deck must not hold up the checks after it. A page takes 26 to 77 ms at the show's priority and has taken up
+    // to 115 ms at the library's, which is lower (measured): at that, 500 pages take a minute and 2,000 take four, so
+    // this is ten and two and a half times as much.
+    var deckSeconds: TimeInterval = 600 // drawing and writing the slides of a PDF or image deck
 }

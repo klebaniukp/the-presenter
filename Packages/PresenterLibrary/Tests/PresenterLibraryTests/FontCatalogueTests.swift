@@ -9,19 +9,34 @@ enum TestFontFile {
 
     private static let source = URL(fileURLWithPath: "/System/Library/Fonts/Geneva.ttf")
 
-    /// Family `family`, display name "`family` `style`".
-    static func write(family: String, style: String, in folder: URL) throws {
+    /// One record of a `name` table.
+    struct Name {
+        var platform = 3, script = 1, language = 0x409 // for Windows, Unicode, US English
+        let id: Int
+        let bytes: [UInt8]
+        var offset: Int? // nil: where the bytes are written
+
+        static func windows(_ id: Int, _ string: String, language: Int = 0x409) -> Self {
+            Self(language: language, id: id, bytes: string.utf16.flatMap { big(Int($0), 2) })
+        }
+    }
+
+    /// Family `family`, display name "`family` `style`", and next to these English names those in `others`.
+    static func write(family: String, style: String, others: [Name] = [], in folder: URL) throws {
         var font = [UInt8](try Data(contentsOf: source))
         var records: [UInt8] = []
         var text: [UInt8] = []
         let strings = [(1, family), (2, style), (4, "\(family) \(style)"), (6, "TestFace-\(style)")]
-        for (id, string) in strings {
-            let bytes = string.utf16.flatMap { big(Int($0), 2) }
-            // For Windows, Unicode, US English.
-            records += [3, 1, 0x409, id, bytes.count, text.count].flatMap { big($0, 2) }
-            text += bytes
+        // In the order that the format asks for.
+        let names = (strings.map { Name.windows($0.0, $0.1) } + others).sorted {
+            ($0.platform, $0.script, $0.language, $0.id) < ($1.platform, $1.script, $1.language, $1.id)
         }
-        let table = [0, strings.count, 6 + records.count].flatMap { big($0, 2) } + records + text
+        for name in names {
+            records += [name.platform, name.script, name.language, name.id, name.bytes.count, name.offset ?? text.count]
+                .flatMap { big($0, 2) }
+            text += name.bytes
+        }
+        let table = [0, names.count, 6 + records.count].flatMap { big($0, 2) } + records + text
         while !font.count.isMultiple(of: 4) { font.append(0) }
 
         let tables = Int(font[4]) << 8 | Int(font[5])
@@ -31,9 +46,36 @@ enum TestFontFile {
         try Data(font + table).write(to: folder.appendingPathComponent("\(UUID().uuidString).ttf"))
     }
 
-    private static func big(_ value: Int, _ bytes: Int) -> [UInt8] {
+    fileprivate static func big(_ value: Int, _ bytes: Int) -> [UInt8] {
         (0..<bytes).reversed().map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) }
     }
+}
+
+/// The test's font is Geneva with a name table of its own: a deck names a Japanese font in Japanese, which CoreText
+/// does not give on a Mac that runs in English.
+@Test func aFontIsKnownByItsNamesInEveryLanguage() throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let japanese = 0x411
+    let macJapanese = TestFontFile.Name(
+        platform: 1, script: 1, language: 11, id: 4,
+        bytes: [0x82, 0xA0, 0x82, 0xA2]) // "あい" in Shift JIS
+    try TestFontFile.write(
+        family: "Presenter Test Face", style: "Light",
+        others: [
+            .windows(1, "ＭＳ Ｐ試験", language: japanese), .windows(4, "試験 明朝 細", language: japanese),
+            .windows(16, "试验字体", language: 0x804), .windows(2, "細字", language: japanese), macJapanese,
+            // Says that it lies far behind the end of the table.
+            TestFontFile.Name(language: 0x412, id: 1, bytes: [0, 0x41], offset: 60_000),
+        ],
+        in: folder)
+
+    let fonts = FontCatalogue(folders: [folder])
+    for name in ["Presenter Test Face", "ＭＳ Ｐ試験", "ｍｓ ｐ試験", "試験 明朝 細", "试验字体", "あい"] {
+        #expect(fonts.has(name), "\(name)")
+    }
+    // A style is no name of a font.
+    #expect(!fonts.has("細字"))
 }
 
 @Test func installedFontsAreFoundByFamilyAndDisplayNameInAnyCase() {
