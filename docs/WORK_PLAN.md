@@ -103,12 +103,14 @@ Estimates assume one developer working with Claude Code. They are rough and will
 - **Acceptance:** with Finder frontmost, clicker drives the show; clicker presses never reach other apps; BT clicker reconnect re-seizes within 2 s.
 
 ### M4 Player protocol + own players (`PresenterPlayers`)
-- [ ] `Player` protocol (load, preload, start(at:), next, previous, goTo, stop, position, count, notes, thumbnails, isAtEnd, events).
-- [ ] `PDFPlayer` (PDFKit, pre-render next page, Beamer split-notes option).
-- [ ] `VideoPlayer` (AVFoundation, loop flag, gapless loop for the Loop item).
-- [ ] `ImagePlayer` (single image or folder as deck).
-- [ ] `SafeModePlayer` (images + video overlays from ingest).
+- [x] `Player` protocol (load, preload, start(at:), next, previous, goTo, stop, position, count, notes, thumbnails, isAtEnd, events).
+- [x] `PDFPlayer` (PDFKit, pre-render next page, Beamer split-notes option).
+- [x] `VideoPlayer` (AVFoundation, loop flag, gapless loop for the Loop item).
+- [x] `ImagePlayer` (single image or folder as deck).
+- [x] `SafeModePlayer` (images + video overlays from ingest).
 - **Acceptance:** PDF/video/image items play on the output display, next/prev instant (< 50 ms for pre-rendered pages).
+
+Open: "on the output display" in the acceptance line. There is no output window before M2, so M4 is tested headless; the 50 ms is measured up to handing the picture to the view's layer (`SwitchTimeTests`), not to the screen.
 
 ### M5 Keynote engine (`PresenterEngines`)
 - [ ] `KeynoteEngine: Player` per S2 findings; dedicated actor/queue, timeouts, retries.
