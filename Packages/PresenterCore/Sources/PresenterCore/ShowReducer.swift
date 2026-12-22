@@ -8,10 +8,14 @@ public enum ShowReducer {
     public static func reduce(_ old: ShowState, _ event: ShowEvent) -> ShowStep {
         var draft = ShowDraft(state: old)
         switch event {
+        case .input(let action): draft.handle(action)
         case .command(let command): draft.handle(command)
         case .player(let id, let playerEvent): draft.handle(playerEvent, from: id)
         case .timerFired(let timer): draft.handleTimer(timer)
+        case .showEdited(let show): draft.replaceShow(with: show)
+        case .preloadFailed(let id, let reason): draft.preloadFailed(id, reason: reason)
         }
+        draft.updatePreload()
         return draft.finish(from: old, event: event)
     }
 }

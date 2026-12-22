@@ -27,6 +27,7 @@ public struct Playback: Codable, Equatable, Sendable {
 public struct Transition: Codable, Equatable, Sendable {
     public let from: ShowPhase
     public var to: Playback
+    public var anchorBefore: ItemID? // the queue anchor before this start, for when the operator cancels it unseen
 }
 
 public enum Content: Codable, Equatable, Sendable {
@@ -52,7 +53,7 @@ public struct ShowState: Codable, Equatable, Sendable {
     public internal(set) var show: Show
     public internal(set) var content: Content = .empty
     public internal(set) var cover: Cover = .none
-    public internal(set) var queueAnchor: ItemID? // last queue item started; nil: before the first
+    public internal(set) var queueAnchor: ItemID? // last queue item started, unless cancelled unseen; nil: before the first
     public internal(set) var lastPresented: ResumePoint?
     public internal(set) var preload: PreloadSlot?
     var lastToken: UInt64 = 0
