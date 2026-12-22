@@ -167,6 +167,15 @@ private let slotCases = [
         (queued(.A, movedB, .C), [.cancelPreload(Item.B.id), .preload(movedB)], movedB),
         (queued(.A, movedB, .C), [], movedB),
     ]),
+    SlotCase(name: "item on stage removed and put back", before: presenting(.B), steps: [
+        (queued(.A, .C), [], .C),
+        (queued(.A, .B, .C), [], .C),
+    ]),
+    SlotCase(name: "changed libraryPath during another start", before: Column.TL.state, steps: [
+        (queued(.A, movedB, .C), [], .B),
+        (.command(.goNextInQueue), [.cancelPreload(Item.B.id)], nil),
+        (started(4), [.preload(.C)], .C),
+    ]),
     SlotCase(name: "disarming swaps S for L", before: presenting(.C), steps: [
         (edited { $0.isSituationalArmed = false }, [.cancelPreload(Item.S.id), .preload(.L)], .L),
         (edited { $0.isSituationalArmed = true }, [.cancelPreload(Item.L.id), .preload(.S)], .S),
@@ -202,6 +211,15 @@ func slot(testCase: SlotCase) {
         #expect(step.preloadEffects == expected.effects, "step \(index)")
         #expect(state.preload == expected.slot.map(slot), "step \(index)")
     }
+}
+
+/// `start` takes the preloaded player, so an outdated one has to be gone before it.
+@Test func outdatedPreloadCancelledBeforeTheStart() throws {
+    let step = Column.TL.state.after(queued(.A, movedB, .C)).fullStep(.command(.goNextInQueue))
+    let request = PlaybackRequest(id: PlaybackID(4), item: movedB, mode: .primary, slide: 1, loops: false)
+    let cancel = try #require(step.effects.firstIndex(of: .cancelPreload(Item.B.id)))
+    let start = try #require(step.effects.firstIndex(of: .start(request)))
+    #expect(cancel < start)
 }
 
 /// What the player side would hold, going by the effects alone: never more than one preload, and it is the slot's.

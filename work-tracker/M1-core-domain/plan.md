@@ -1,4 +1,4 @@
-Status: planned, not started (2026-12-22)
+Status: implemented and reviewed (2026-12-22); ten pull requests open, none merged
 
 # M1 Core domain (`PresenterCore`, platform-neutral)
 
