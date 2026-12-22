@@ -34,6 +34,10 @@ final class FakeKeynote {
     var neverEnds = false
     var showCommandJumps = true
     var documentAppearsOnOpen = true
+    /// The slide `current slide` goes back to when a show ends.
+    var editorSlide: Int?
+    var afterEnd: Duration = .milliseconds(5)
+    var onPause: () -> Void = {}
 
     /// Overrides the usual answer for events with this name.
     var overrides: [String: (AppleEvent) -> FakeResponse] = [:]
@@ -65,6 +69,7 @@ final class FakeKeynote {
         } else if !neverEnds {
             if endClearsPlaying { playing = false }
             if endClosesWindow { showOnScreen = false }
+            if let editorSlide { position = editorSlide }
         }
     }
 
@@ -150,7 +155,7 @@ final class FakeKeynote {
         timings.open = .milliseconds(50)
         timings.settle = .milliseconds(10)
         timings.settleLimit = .milliseconds(100)
-        timings.afterEnd = .milliseconds(5)
+        timings.afterEnd = afterEnd
         timings.watchPoll = .milliseconds(50)
         return timings
     }
@@ -170,7 +175,10 @@ final class FakeKeynote {
                 pid = Self.pid
                 if documentAppearsOnOpen { documents = 1 }
             },
-            pause: { [unowned self] in pauses.append($0) },
+            pause: { [unowned self] in
+                pauses.append($0)
+                onPause()
+            },
             output: { [unowned self] in output.append($0) },
             log: { [unowned self] in records.append($0) },
             readLog: { [unowned self] in (records, 0) },

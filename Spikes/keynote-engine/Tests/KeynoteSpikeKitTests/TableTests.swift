@@ -43,6 +43,25 @@ func overallVerdict(latest: [(String, Verdict)], expected: Verdict) {
     #expect(row.note == "show next: new")
 }
 
+private let noteCases: [([(Verdict?, String?)], Verdict, String)] = [
+    ([(.works, "old"), (nil, "says nothing")], .works, "next: old"),
+    ([(.works, "old"), (.ask, nil)], .ask, ""),
+    ([(nil, "says nothing")], .notRun, "next: says nothing"),
+]
+
+@Test("Verdict and note come from the same record", arguments: noteCases)
+func verdictAndNoteFromOneRecord(runs: [(Verdict?, String?)], verdict: Verdict, note: String) {
+    let row = row4(runs.map { record("next", $0.0, note: $0.1) })
+    #expect(row.verdict == verdict)
+    #expect(row.note == note)
+}
+
+@Test func aCommandThatJudgedNothingAddsNoNoteBesideAVerdict() {
+    let row = row4([record("next", .works, note: "moved"), record("previous", nil, note: "says nothing")])
+    #expect(row.verdict == .works)
+    #expect(row.note == "next: moved")
+}
+
 @Test func tableSubcommandPrintsFromTheLogAndSendsNothing() {
     let keynote = FakeKeynote()
     keynote.records = [record("show next", .works)]

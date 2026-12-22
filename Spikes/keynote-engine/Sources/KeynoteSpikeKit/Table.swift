@@ -18,8 +18,8 @@ public let capabilities: [(id: String, name: String)] = [
     ("13", "Video, audio, Magic Move / Morph, action builds (visual)"),
 ]
 
-/// Merges the records of all runs. A later run of a command supersedes its earlier verdict and note;
-/// timings are collected over all runs.
+/// Merges the records of all runs. A later judged run of a command supersedes its earlier verdict and
+/// note, which always come from the same record; timings are collected over all runs.
 public func resultRows(from records: [LogRecord]) -> [ResultRow] {
     let byRow = Dictionary(grouping: records.filter { $0.row != nil }) { $0.row! }
     return capabilities.map { capability in
@@ -31,10 +31,12 @@ public func resultRows(from records: [LogRecord]) -> [ResultRow] {
         }
         var verdicts: Set<Verdict> = []
         var numbers: [String] = []
-        var notes: [String] = []
+        var judgedNotes: [String] = []
+        var unjudgedNotes: [String] = []
         for command in commands {
             let records = byCommand[command] ?? []
-            if let verdict = records.last(where: { $0.verdict != nil })?.verdict { verdicts.insert(verdict) }
+            let judged = records.last { $0.verdict != nil }
+            if let verdict = judged?.verdict { verdicts.insert(verdict) }
             var parts: [String] = []
             let replies = durations(records.filter { $0.failure == nil }.compactMap(\.replyMilliseconds))
             let failed = records.count { $0.failure != nil }
@@ -44,12 +46,17 @@ public func resultRows(from records: [LogRecord]) -> [ResultRow] {
             let lags = durations(records.compactMap(\.effectLagMilliseconds))
             if !lags.isEmpty { parts.append("effect " + Stats(durations: lags).summary) }
             if !parts.isEmpty { numbers.append("\(command): \(parts.joined(separator: ", "))") }
-            if let note = records.last(where: { $0.details["note"] != nil })?.details["note"] {
-                notes.append("\(command): \(note)")
+            if let judged {
+                if let note = judged.details["note"] { judgedNotes.append("\(command): \(note)") }
+            } else if let note = records.last(where: { $0.details["note"] != nil })?.details["note"] {
+                unjudgedNotes.append("\(command): \(note)")
             }
         }
+        // A run that judged nothing has no place beside a verdict from another run.
+        let verdict = overall(verdicts)
+        let notes = verdict == .notRun ? unjudgedNotes : judgedNotes
         return ResultRow(
-            id: capability.id, capability: capability.name, verdict: overall(verdicts),
+            id: capability.id, capability: capability.name, verdict: verdict,
             numbers: numbers.joined(separator: "; "), note: notes.joined(separator: "; "))
     }
 }

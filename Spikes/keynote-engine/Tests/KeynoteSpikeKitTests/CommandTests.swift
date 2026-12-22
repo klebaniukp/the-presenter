@@ -44,6 +44,7 @@ func permissionMissing(line: String) {
 }
 
 extension FakeKeynote {
+    @discardableResult
     fileprivate func run(with line: String, in directory: URL = URL(filePath: "/nowhere/")) -> Int32 {
         KeynoteSpikeKit.run(
             arguments: line.split(separator: " ").map(String.init), directory: directory, environment: environment)
@@ -246,9 +247,11 @@ func addressing(line: String, event: AppleEvent) {
     keynote.builds = Array(repeating: 0, count: 8)
     keynote.startShow(at: 1)
     #expect(keynote.run("burst") == ExitCode.done)
+    #expect(keynote.commands == Array(repeating: "burst show next", count: 5))
+    // Only the look at the show in between: no wait for the slide to change.
     let sent = keynote.sentNames
-    let first = sent.firstIndex(of: "burst show next")!
-    #expect(Array(sent[first..<(first + 5)]) == Array(repeating: "burst show next", count: 5))
+    let between = sent[sent.firstIndex(of: "burst show next")!...sent.lastIndex(of: "burst show next")!]
+    #expect(between.allSatisfy { $0 == "burst show next" || $0 == "read playing" })
     #expect(keynote.position == 6)
     #expect(row("4", in: keynote).note.contains("slide 1 to 6"))
     #expect(row("4", in: keynote).numbers.contains("n=5"))
@@ -256,21 +259,154 @@ func addressing(line: String, event: AppleEvent) {
 
 @Test func burstStopsAtTheFirstFailure() {
     let keynote = FakeKeynote()
+    keynote.startShow(at: 1)
     keynote.overrides["burst show next"] = { _ in .fail(AEFailure(code: -1708)) }
     #expect(keynote.run("burst") == ExitCode.failed)
     #expect(keynote.commands == ["burst show next"])
     #expect(row("4", in: keynote).verdict == .no)
 }
 
+@Test("With neither sign of a show nothing is sent", arguments: ["next", "previous", "burst", "goto 3"])
+func noShowNoPress(line: String) {
+    let keynote = FakeKeynote()
+    #expect(keynote.run(with: line) == ExitCode.failed)
+    #expect(keynote.commands.isEmpty)
+    #expect(keynote.text.contains("No slideshow is playing"))
+}
+
+/// K1 from slide 1 needs 10 presses to end: 3 builds on slide 2, slide 5 skipped, 2 builds on slide 6.
+private func k1() -> FakeKeynote {
+    let keynote = FakeKeynote()
+    keynote.builds = [0, 3, 0, 0, 0, 2]
+    keynote.skipped = [5]
+    keynote.editorSlide = 4
+    keynote.startShow(at: 1)
+    return keynote
+}
+
+@Test("The run sheet's 12 presses end with the show, and rows 4 and 5 are unharmed", arguments: [false, true])
+func nextStopsWhenTheShowEnds(rejectsAfterTheEnd: Bool) {
+    let keynote = k1()
+    if rejectsAfterTheEnd {
+        var presses = 0
+        keynote.overrides["show next"] = { [unowned keynote] _ in
+            guard keynote.playing else { return .fail(AEFailure(code: -1708)) }
+            presses += 1
+            if presses == 10 { (keynote.playing, keynote.showOnScreen, keynote.position) = (false, false, 4) }
+            if [1, 5, 6, 7].contains(presses) { keynote.position = [1: 2, 5: 3, 6: 4, 7: 6][presses]! }
+            return .reply(.none)
+        }
+    }
+    #expect(keynote.run("next", "--count", "12", "--every", "1500") == ExitCode.done)
+    #expect(keynote.commands == Array(repeating: "show next", count: 10))
+    #expect(keynote.output.filter { $0.hasPrefix("show seen by") } == ["show seen by: playing"])
+    #expect(keynote.text.contains("The show ended after press 10"))
+    #expect(keynote.records(row: "5").count == 4)
+    #expect(keynote.records(row: "4").count == 10)
+    #expect(keynote.records(row: "4").last?.effectLagMilliseconds == nil)
+    #expect(row("4", in: keynote).verdict == .ask)
+    #expect(row("4", in: keynote).note.contains("The show ended after press 10"))
+}
+
+@Test("Either sign of the end stops the series", arguments: [(true, false), (false, true)])
+func nextSeesTheEndByStateOrByWindow(clearsPlaying: Bool, closesWindow: Bool) {
+    let keynote = FakeKeynote()
+    keynote.editorSlide = 1
+    (keynote.endClearsPlaying, keynote.endClosesWindow) = (clearsPlaying, closesWindow)
+    keynote.startShow(at: 2)
+    #expect(keynote.run("next", "--count", "5") == ExitCode.done)
+    #expect(keynote.commands == ["show next", "show next"])
+    #expect(keynote.records(row: "5").count == 1)
+    #expect(keynote.text.contains(clearsPlaying ? "`playing` turned false" : "the show window is gone"))
+}
+
+@Test func aSlideThatMovesBeforePlayingTurnsFalseIsNotALag() {
+    let keynote = FakeKeynote()
+    (keynote.editorSlide, keynote.endClosesWindow, keynote.afterEnd) = (1, false, .milliseconds(200))
+    var lies = 1
+    keynote.overrides["read playing"] = { [unowned keynote] _ in
+        if keynote.playing { return .reply(.bool(true)) }
+        lies -= 1
+        return .reply(.bool(lies >= 0))
+    }
+    keynote.startShow(at: 3)
+    #expect(keynote.run("next") == ExitCode.done)
+    #expect(keynote.records(row: "5").isEmpty)
+    #expect(keynote.text.contains("The show ended after press 1"))
+}
+
+@Test func aShowEndedByHandBetweenPressesStopsTheSeries() {
+    let keynote = FakeKeynote()
+    keynote.startShow(at: 1)
+    keynote.onPause = { [unowned keynote] in (keynote.playing, keynote.showOnScreen) = (false, false) }
+    #expect(keynote.run("next", "--count", "3", "--every", "1500") == ExitCode.done)
+    #expect(keynote.commands == ["show next"])
+    #expect(row("4", in: keynote).note.contains("the show ended after press 1"))
+}
+
+@Test func burstStopsWhenTheShowEnds() {
+    let keynote = FakeKeynote()
+    keynote.editorSlide = 2
+    keynote.startShow(at: 1)
+    #expect(keynote.run("burst") == ExitCode.done)
+    #expect(keynote.commands == Array(repeating: "burst show next", count: 3))
+    #expect(row("4", in: keynote).verdict == .ask)
+    #expect(row("4", in: keynote).note.contains("3 of 5 presses sent; the show ended after press 3"))
+}
+
+/// A show on screen whose `playing` reads false all along.
+private func silentShow(slides: Int) -> FakeKeynote {
+    let keynote = FakeKeynote()
+    keynote.builds = Array(repeating: 0, count: slides)
+    keynote.overrides["read playing"] = { _ in .reply(.bool(false)) }
+    keynote.startShow(at: 1)
+    return keynote
+}
+
+@Test func aWindowCoveringADisplayIsAShowWhenPlayingReadsFalse() {
+    let keynote = silentShow(slides: 5)
+    #expect(keynote.run("next", "--count", "3") == ExitCode.done)
+    #expect(keynote.commands == Array(repeating: "show next", count: 3))
+    #expect(keynote.records(row: "4").count == 3)
+    #expect(keynote.records(row: "5").count == 3)
+    #expect(keynote.output.filter { $0.hasPrefix("show seen by") } == ["show seen by: window covering a display"])
+    let seen = keynote.records.filter { $0.details["show seen by"] == "window covering a display" }
+    #expect(seen.map(\.row) == [nil])
+    #expect(seen.map(\.verdict) == [nil])
+}
+
+@Test func withoutPlayingTheSeriesStopsWhenTheCoveringWindowGoes() {
+    let keynote = silentShow(slides: 5)
+    keynote.onPause = { [unowned keynote] in
+        if keynote.pauses.count == 2 { keynote.showOnScreen = false }
+    }
+    #expect(keynote.run("next", "--count", "4", "--every", "1500") == ExitCode.done)
+    #expect(keynote.commands == Array(repeating: "show next", count: 2))
+    #expect(keynote.text.contains("the show ended after press 2 (the show window is gone)"))
+    #expect(row("4", in: keynote).note.contains("the show ended after press 2"))
+}
+
+@Test("The other commands accept the covering window too", arguments: [
+    ("previous", "show previous"), ("burst --count 1", "burst show next"), ("goto 3", "show"),
+])
+func coveringWindowForTheOtherCommands(line: String, event: String) {
+    let keynote = silentShow(slides: 5)
+    keynote.position = 2
+    #expect(keynote.run(with: line) == ExitCode.done)
+    #expect(keynote.commands == [event])
+    #expect(keynote.text.contains("show seen by: window covering a display"))
+}
+
 // MARK: goto
 
-@Test func gotoWorksWithTheShowCommand() {
+@Test func gotoThatMovesCurrentSlideStillNeedsALook() {
     let keynote = FakeKeynote()
     keynote.startShow(at: 1)
     #expect(keynote.run("goto", "3") == ExitCode.done)
     #expect(keynote.commands == ["show"])
-    #expect(keynote.text.contains("Worked: `show`"))
-    #expect(row("6", in: keynote).verdict == .works)
+    #expect(keynote.text.contains("`current slide` reads 3"))
+    #expect(row("6", in: keynote).verdict == .ask)
+    #expect(row("6", in: keynote).note.contains("`current slide` read 3"))
 }
 
 @Test("The switcher is the second way", arguments: [
@@ -283,7 +419,8 @@ func gotoUsesTheSwitcher(from: Int, to: Int, move: String) {
     #expect(keynote.run("goto", "\(to)") == ExitCode.done)
     #expect(keynote.commands == ["show", "show slide switcher", move, move, "accept slide switcher"])
     #expect(keynote.position == to)
-    #expect(row("6", in: keynote).verdict == .caveat)
+    #expect(row("6", in: keynote).verdict == .ask)
+    #expect(row("6", in: keynote).note.contains("slide switcher: `current slide` read \(to)"))
 }
 
 @Test func gotoCancelsTheSwitcherWhenAStepFails() {
@@ -440,6 +577,56 @@ func endTestEnds(clearsPlaying: Bool, closesWindow: Bool, state: String, window:
     #expect(keynote.run("end-test") == ExitCode.failed)
     #expect(row("9", in: keynote).verdict == .ask)
     #expect(row("9", in: keynote).note.contains("Keynote quit after press 1"))
+}
+
+@Test func playingThatNeverReadsTrueIsNotTheEndOfAShow() {
+    let keynote = FakeKeynote()
+    keynote.neverEnds = true
+    keynote.overrides["read playing"] = { _ in .reply(.bool(false)) }
+    #expect(keynote.run("end-test") == ExitCode.failed)
+    #expect(keynote.commands == ["start"] + Array(repeating: "show next", count: 30))
+    #expect(row("9", in: keynote).verdict == .ask)
+    #expect(row("9", in: keynote).note.contains("`playing` never read true"))
+}
+
+@Test func withoutPlayingTheShowWindowAloneTellsTheEnd() {
+    let keynote = FakeKeynote()
+    keynote.builds = [0, 0, 2]
+    keynote.overrides["read playing"] = { _ in .reply(.bool(false)) }
+    #expect(keynote.run("end-test") == ExitCode.done)
+    #expect(row("9", in: keynote).verdict == .works)
+    #expect(row("9", in: keynote).note.contains("ended after press 3: `playing` never read true, show window gone"))
+}
+
+// MARK: error texts
+
+@Test("An app's error text stays out of the table", arguments: [
+    ("probe", "read version"), ("start", "start"), ("next", "show next"), ("burst", "burst show next"),
+    ("goto 3", "show"), ("goto 3", "show slide switcher"), ("stop", "stop"), ("notes", "read presenter notes"),
+    ("end-test", "start"), ("end-test", "show next"), ("export --as png --out out", "export png"),
+])
+func errorTextStaysOutOfTheTable(line: String, event: String) {
+    let keynote = FakeKeynote()
+    if ["next", "burst", "goto 3", "stop"].contains(line) { keynote.startShow(at: 1) }
+    keynote.showCommandJumps = false
+    let message = "Can't get document \"Client Deck.key\"."
+    keynote.overrides[event] = { _ in .fail(AEFailure(code: -1728, message: message)) }
+    let folder = Folder()
+    keynote.run(with: line, in: folder.url)
+    let table = markdownTable(resultRows(from: keynote.records))
+    #expect(table.contains("error -1728, other"))
+    #expect(!table.contains("Client Deck"))
+    #expect(keynote.records.contains { $0.failure?.message == message })
+}
+
+@Test func aRunWithKeynoteInFrontLeavesTheEarlierFocusResultWhole() {
+    let keynote = FakeKeynote()
+    keynote.startShow(at: 1)
+    #expect(keynote.run("next") == ExitCode.done)
+    keynote.front = FrontmostApp(pid: FakeKeynote.pid, name: "Keynote")
+    #expect(keynote.run("next") == ExitCode.done)
+    #expect(row("11", in: keynote).verdict == .works)
+    #expect(row("11", in: keynote).note == "focus: show next: Keynote stayed in the background and the command took effect")
 }
 
 // MARK: export
