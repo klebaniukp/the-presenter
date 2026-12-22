@@ -53,12 +53,12 @@ struct PDFActiveContent: Sendable {
 | Annotation `/Subtype` `Screen`, `Movie`, `Sound`, `RichMedia`, `3D` | media |
 | Action `/S` `Movie`, `Sound`, `Rendition`, `RichMediaExecute` | media |
 | Action `Launch` or `GoToR` whose file has a media extension | media |
-| Action `URI` with a media extension and no scheme, or `file:` | media |
+| Action `URI` with a media extension, cut at the first `#` or `?`, and no scheme (a single letter is a drive, not a scheme), or `file:`, or `run:` | media |
 | Action `JavaScript`; `Launch` of anything else | scripts |
 | Everything else: web links (also to `.mp4`), `GoTo`, `GoToR` to a PDF, `FileAttachment`, form fields without such actions | nothing |
 
 - Actions looked at: an annotation's `/A`, and under `/AA` the keys `E X D U PO PC PV PI` (not `K F V C`, which only format form fields). Follow `/Next` (dictionary or array).
-- File of an action: `/F` as a string, or a dictionary's `/UF` then `/F`; for `Launch` also `/Win/F`; for `URI` `/URI`. Extension after the last `.`, lower case, in: `mp4 m4v mov avi mpg mpeg 3gp 3g2 wmv wma asf webm mkv flv swf ogg ogv mp3 m4a aac wav aif aiff`.
+- File of an action: `/F` as a string, or a dictionary's `/UF` then `/F`; for `Launch` also `/Win/F`; for `URI` `/URI`, whose scheme is read from its first 64 bytes: any other than `file` or `run` is left alone, whatever its length. Only for `/URI` is the text cut at `#` or `?` (both are legal in a file name in `/F`). Extension after the last `.`, lower case, in: `mp4 m4v mov avi mpg mpeg 3gp 3g2 wmv wma asf webm mkv flv swf ogg ogv mp3 m4a aac wav aif aiff`.
 - Not looked at, on purpose: catalogue `/OpenAction`, `/Names/JavaScript`, `/Names/EmbeddedFiles`. They name no page, are common in harmless files, and the player runs none of them.
 - No recursion over file content other than the counted `/Next` walk (write it as a loop with a small queue). No `!`.
 
@@ -68,11 +68,11 @@ struct PDFActiveContent: Sendable {
 |---|---|---|
 | Pages | `limits.slides` (2,000), passed in as `pages` | existing |
 | Annotations, whole document, counting repeats | 100,000 (about 0.1 s) | `LibraryLimits.pdfAnnotations` |
-| Time of the scan | 10 s, checked at every page and annotation (so it also covers huge dictionaries) | `LibraryLimits.pdfScanSeconds` |
+| Time of the scan | 10 s, checked at every page, annotation and action (so it also covers huge dictionaries) | `LibraryLimits.pdfScanSeconds` |
 | Actions per annotation or page, `/AA` and `/Next` together | 16; this stops cycles | constant in the scanner |
-| Target string | read only if `CGPDFStringGetLength <= 4096`, so a shared huge string is never copied | constant |
+| Target string | a file name, or a local address, is read only if `CGPDFStringGetLength <= 4096`, so a shared huge string is never copied | constant |
 
-Reaching the annotation or time limit: stop, `isComplete = false`, keep what was found. Reaching the action or string bound only skips the rest of that entry.
+Reaching the annotation or time limit: stop, `isComplete = false`, keep what was found. Reaching the action or string bound skips what is beyond it and also gives `isComplete = false`.
 
 ### Wiring (`AssetWriter.deck`)
 
@@ -149,3 +149,5 @@ Fixtures are generated: `Bench.rawPDF` (object numbers of extra objects start at
 ## Not verified
 
 Real Beamer (`\movie`, `media9`, `movie15`, `animate`), Acrobat, Keynote and PowerPoint exports; object streams; CoreGraphics on a cyclic page tree; debug-build timings; whether PDFKit draws a poster for media annotations.
+
+Added after review (2026-12-22, reviewer's measurement, not re-run): one doubly compressed object in a 2.3 MB PDF held a scan thread for 320 s inside one CoreGraphics call; the check took 42.7 s with the scan against 21.4 s without, and the held thread counts towards the limit of three in M7 entry C15. No check inside the scan can stop a single CoreGraphics call. Accepted.

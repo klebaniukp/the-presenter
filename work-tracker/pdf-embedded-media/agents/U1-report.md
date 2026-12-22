@@ -80,3 +80,35 @@ limit 0; cancel; wrong xref; owner password; user password, cut file, missing fi
 
 Real exporters' PDFs (Beamer `\movie`, `media9`, `movie15`, `animate`, Acrobat, Keynote, PowerPoint); object streams;
 a cyclic page tree; debug-build timing; macOS 14 and 15.
+
+## Review fixes (S1, M1, M2)
+
+The "Read this first" section above is history: `main` with the lock fix has since been merged into this branch.
+
+- **S1.** `/URI`: the scheme is read from the first 64 bytes (`CGPDFStringGetBytePtr`) before the length check. Any
+  scheme but `file` and `run` is left alone, whatever the length. `file:`, `run:`, drive and relative addresses keep
+  the 4,096 limit. Same path for `/Next` chains (tested as dictionary and array).
+- **M1.** `/URI` only: cut at the first `#` or `?`; a one-letter scheme is a drive. `/F` targets are not cut
+  (`clip#1.mp4` tested for Launch and GoToR).
+- **`run:` is reported as media.** It has no meaning on the web, so with a media extension it names a local file and
+  a false warning is very unlikely. The review names it among the silent misses; whether an exporter writes it into
+  `/URI` is not verified.
+- **M2.** `guard goesOn() else { return }` is the first line of the action loop. `goesOn()` also calls `progressed()`,
+  and it has to: `runBlocking`'s watch throws `.stalled` when the last `progressed()` is older than `stall` (20 s
+  here), and `offMain` then returns nil, so `AssetWriter` keeps only "partly checked" and the pages found are lost.
+  Tested: 18 calls for one page, one annotation, 16 actions. That `runBlocking` stays alive on progress is the
+  existing `BlockingTests`. Not covered: between two calls, gathering `/AA` (up to 9 lookups) and appending a `/Next`
+  array (up to 16) resolve objects, and one CoreGraphics call over 20 s still loses the result (M3, unchanged).
+- M3 and M4: unchanged, as told.
+- **Changed outside the scanner:** `Blocking.swift`, the two closures of `BlockingProbe` are no longer `fileprivate`, so
+  a test can count the calls and cancel between two actions.
+- Spec: detection table row for `URI`, the target and bounds lines updated; the sentence on the action and string
+  bounds now says they give `isComplete = false`, as built.
+- Left: a long web link written as UTF-16 (not valid for `/URI`) still has no readable scheme and turns amber.
+
+Checks: `swift build --build-tests` `Build complete!`, no warning lines. `swift test --package-path
+Packages/PresenterLibrary` three times, exit 0, `Test run with 338 tests in 7 suites passed` (45.2 s, 42.7 s,
+41.8 s). The brief says 387; I count 338 on this tree (`bc65d90` plus these changes; `origin/main` has since moved by
+#71 to #73, not merged here). Mutations, each failed and restored byte-identical (`cmp`): (i) pre-read removed: long
+and short web link tests; (ii) no cut: the time and query rows; (iii) cut on `/F` too: the three `#` name rows;
+(iv) loop guard removed: the progress, cancel and time tests. Forbidden-pattern grep: empty.

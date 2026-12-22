@@ -66,6 +66,15 @@ private let activeCases: [ActiveCase] = [
     .link("relative link to a video", "/S /URI /URI (run/clip.mov)", .media),
     .link("file link to sound", "/S /URI /URI (FILE:///Users/x/clip.wav)", .media),
     .link("go to a video file", "/S /GoToR /F (clip.m4v)", .media),
+    .link("relative link with a time", "/S /URI /URI (a.mp4#t=10)", .media),
+    .link("relative link with a query", "/S /URI /URI (clips/a.mp4?x=1)", .media),
+    .link("file link with a time", "/S /URI /URI (file:///x/a.mp4#t=5)", .media),
+    .link("path with a drive letter", "/S /URI /URI (C:\\\\clips\\\\a.mp4)", .media),
+    .link("run link", "/S /URI /URI (run:a.mp4)", .media),
+    .link("launch of a name with a number sign", "/S /Launch /F (clip#1.mp4)", .media),
+    .link("go to a name with a number sign", "/S /GoToR /F (clip#1.mp4)", .media),
+    .link("relative link to a page that is given a video", "/S /URI /URI (show.html?file=a.mp4)", .nothing),
+    .link("web link to a video with a time", "/S /URI /URI (https://example.com/a.mp4#t=1)", .nothing),
     .annotation("video behind a mouse action", "/Subtype /Widget /AA << /U << /S /Movie >> >>", .media),
 
     .link("launch of a program", "/S /Launch /F (Demo.app)", .scripts),
@@ -261,6 +270,99 @@ private func activeWriterOutcome(_ url: URL, _ bench: Bench, limits: LibraryLimi
 
         try await eventually { result.withLock { $0 != nil } }
         #expect(result.withLock { $0 } == "media [] scripts [] complete false")
+    }
+
+    @Test(arguments: ["https://mermaid.live/edit#", "HTTP://example.com/?q=", "mailto:a@example.com?body=",
+                      "data:video/mp4;base64,"])
+    func aLongWebLinkIsLeftAlone(start: String) async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let link = "/S /URI /URI (\(start)\(String(repeating: "a", count: 5_000)).mp4)"
+        let url = try bench.rawPDF(pages: [
+            activeAnnotated([activeLink(link)]),
+            activeAnnotated([activeLink("/S /GoTo /Next << \(link) >>")]),
+            activeAnnotated([activeLink("/S /GoTo /Next [<< /S /GoTo >> << \(link) >>]")]),
+        ])
+
+        #expect(activeSummary(try await activeScan(url, pages: 3)) == "media [] scripts [] complete true")
+    }
+
+    @Test(arguments: ["file:///x/", "clips/", "run:", "C:/clips/"])
+    func theLengthLimitHoldsForALocalAddress(start: String) async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let link = "/S /URI /URI (\(start)\(String(repeating: "a", count: 5_000)).mp4)"
+        let url = try bench.rawPDF(pages: [
+            activeAnnotated([activeLink(link)]),
+            activeAnnotated([activeLink("/S /GoTo /Next << \(link) >>")]),
+        ])
+
+        #expect(activeSummary(try await activeScan(url, pages: 2)) == "media [] scripts [] complete false")
+    }
+
+    @Test func aDeckWithALongWebLinkStaysGreen() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let link = "https://mermaid.live/edit#" + String(repeating: "a", count: 5_000)
+        let url = try activeDeck(bench, pages: [activeAnnotated([activeLink("/S /URI /URI (\(link))")])])
+
+        let outcome = try await activeWriterOutcome(url, bench)
+
+        #expect(outcome.report.issues == [])
+        #expect(outcome.report.result.status == .green)
+    }
+
+    // MARK: Between two actions
+
+    /// The stall watch of `runBlocking` starts again at each of these, so what was found is not thrown away while the
+    /// actions of one annotation are read.
+    @Test func progressIsReportedBeforeEveryAction() throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let others = String(repeating: "<< /S /GoTo >> ", count: 15)
+        let url = try bench.rawPDF(pages: [activeAnnotated([activeLink("/S /GoTo /Next [\(others)]")])])
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let probe = BlockingProbe(isSettled: { false }, noteProgress: { calls.withLock { $0 += 1 } })
+
+        let found = PDFActiveContent.scan(url, pages: 1, limits: LibraryLimits(), probe: probe)
+
+        #expect(found.isComplete)
+        #expect(calls.withLock { $0 } == 18) // the page, the annotation and its 16 actions
+    }
+
+    @Test func aCancelBetweenTwoActionsStopsThere() throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let url = try bench.rawPDF(pages: [
+            activeAnnotated([activeLink("/S /Movie /Next << /S /JavaScript /JS (x) >>")]),
+        ])
+        // The fourth call is the one before the second action.
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let probe = BlockingProbe(isSettled: { calls.withLock { $0 >= 4 } },
+                                  noteProgress: { calls.withLock { $0 += 1 } })
+
+        let found = PDFActiveContent.scan(url, pages: 1, limits: LibraryLimits(), probe: probe)
+
+        #expect(activeSummary(found) == "media [1] scripts [] complete false")
+    }
+
+    @Test func theTimeLimitIsLookedAtBetweenTwoActions() throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let url = try bench.rawPDF(pages: [
+            activeAnnotated([activeLink("/S /Movie /Next << /S /JavaScript /JS (x) >>")]),
+        ])
+        var limits = LibraryLimits()
+        limits.pdfScanSeconds = 1
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let probe = BlockingProbe(isSettled: { false }, noteProgress: {
+            let call = calls.withLock { $0 += 1; return $0 }
+            if call == 4 { usleep(1_100_000) } // before the second action
+        })
+
+        let found = PDFActiveContent.scan(url, pages: 1, limits: limits, probe: probe)
+
+        #expect(activeSummary(found) == "media [1] scripts [] complete false")
     }
 
     // MARK: Files as they come
