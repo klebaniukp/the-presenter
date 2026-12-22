@@ -334,8 +334,14 @@ private func crashes(_ place: LibraryPlace) async throws -> (id: LibraryID, disk
     }
 }
 
-@Test func aLinkInsideTheContentIsNotHandedToTheCheck() async throws {
+@Test(arguments: [SafePlacement.folder, .content])
+func aLinkInsideTheContentIsNotHandedToTheCheck(safe: SafePlacement) async throws {
     try await LibraryPlace.with { place in
+        place.fake.set { job in
+            var outcome = FakeProcessing.pictures(job)
+            outcome.safe = safe
+            return outcome
+        }
         try place.file("Pictures/a.jpg")
         let library = try await place.open()
         let entry = try await library.added(place.stick.appendingPathComponent("Pictures"))
@@ -345,7 +351,10 @@ private func crashes(_ place: LibraryPlace) async throws -> (id: LibraryID, disk
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: place.outside.appendingPathComponent("sentinel.txt"))
         try await library.recheck(entry.id)
         let checked = try await library.reaches(.done, entry.id)
-        #expect(checked.report.issues.map(\.id) == ["file.damaged"])
+        // Pictures made before are still good; the changed content is no safe-mode copy of itself.
+        #expect(checked.report.issues.map(\.id) == (safe == .folder ? ["file.damaged", "assets.kept"] : ["file.damaged"]))
+        #expect((checked.safeMode != nil) == (safe == .folder))
+        #expect(checked.report.result.status == .red)
         #expect(place.fake.jobs.count == 1)
         try await library.remove(entry.id)
         await library.close()

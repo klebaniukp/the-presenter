@@ -31,6 +31,9 @@ extension VideoPlayer: DrawingPlayer {}
 struct AssetWriter: Sendable {
     typealias MakePlayer = @MainActor @Sendable (ItemKind, URL, PDFNotesPlacement?, LibraryLimits) -> any DrawingPlayer
 
+    /// Of the thread that draws PDF pages here: below the show's own player, which may be playing meanwhile.
+    static let drawingQoS = DispatchQoS.utility
+
     var limits = LibraryLimits()
     var abandoned = AbandonedWork.shared
     var makePlayer: MakePlayer = AssetWriter.player
@@ -71,7 +74,8 @@ struct AssetWriter: Sendable {
         return switch kind {
         case .video: VideoPlayer(url: url)
         case .images: PagedPlayer.images(url: url, outputSize: size)
-        case .pdf, .powerpoint, .keynote, .html: PagedPlayer.pdf(url: url, outputSize: size, notes: notes)
+        case .pdf, .powerpoint, .keynote, .html:
+            PagedPlayer.pdf(url: url, outputSize: size, notes: notes, qos: drawingQoS)
         }
     }
 
@@ -101,16 +105,22 @@ struct AssetWriter: Sendable {
         var thumbnails = 0
         var manifest: [SafeModeManifest.Slide] = []
         var check = PageCheck()
-        var isTimedOut = false
+        var stopped: PreflightIssue? // why the slides after some point were not looked at
+        var noteBytesLeft = limits.deckNoteBytes
         let side = limits.safeSide
+        let deadline = ContinuousClock.now + .seconds(limits.deckSeconds)
 
         for slide in 1...max(1, pages) {
             try checkCancellation()
+            guard ContinuousClock.now < deadline else {
+                stopped = PageCheck.partlyPrepared
+                break
+            }
             var seen = PageCheck.Slide()
             if files.indices.contains(slide - 1) {
                 let file = files[slide - 1]
                 guard let issues = try await offMain({ [limits] _ in checkImage(file, limits: limits) }) else {
-                    isTimedOut = true
+                    stopped = .checkTimeout
                     break
                 }
                 seen.fileIssues = issues
@@ -118,23 +128,28 @@ struct AssetWriter: Sendable {
             let began = ContinuousClock.now
             guard let drawn = try await within(limits.pageSeconds, { await player.image(for: slide, maxPixelSize: side) })
             else {
-                isTimedOut = true
+                stopped = .checkTimeout
                 break
             }
             seen.seconds = (ContinuousClock.now - began) / .seconds(1)
             var notes: String?
             if job.kind == .pdf {
                 guard let text = try await within(limits.pageSeconds, { await player.notes(for: slide) }) else {
-                    isTimedOut = true
+                    stopped = .checkTimeout
                     break
                 }
-                notes = text
+                if let text {
+                    let kept = PageCheck.shortened(text, to: min(limits.slideNoteBytes, noteBytesLeft))
+                    noteBytesLeft -= kept.utf8.count
+                    notes = kept.isEmpty ? nil : kept
+                    seen.hasComment = true
+                    seen.hasCutNotes = kept.utf8.count < text.utf8.count
+                }
             }
             let name = LibraryPaths.slideName(slide)
             let written = try await write(drawn, as: name, thumbnail: writesThumbnails, safe: writesSafe, folders)
             seen.pixels = drawn.map { CGSize(width: $0.width, height: $0.height) }
             seen.isWhite = written.isWhite
-            seen.hasComment = notes != nil
             check.add(seen)
 
             writesThumbnails = writesThumbnails && written.thumbnail
@@ -150,7 +165,7 @@ struct AssetWriter: Sendable {
         if job.kind == .images {
             safe = .content // the images are the slides
             safeSlides = count
-        } else if writesSafe, !isTimedOut, check.hasReadableSlide,
+        } else if writesSafe, stopped == nil, check.hasReadableSlide,
                   try await write(manifest, folders), folders.publish(.safe) {
             safe = .folder
             safeSlides = manifest.count
@@ -158,9 +173,9 @@ struct AssetWriter: Sendable {
         if thumbnails > 0, !folders.publish(.thumbnails) { thumbnails = 0 }
 
         var issues = check.issues(kind: job.kind, pdfNotes: job.pdfNotes, total: count, limits: limits)
-        if isTimedOut { issues.append(.checkTimeout) }
+        if let stopped { issues.append(stopped) }
         if job.kind == .pdf, safe == .none { issues.append(PageCheck.assetsMissing) }
-        return outcome(issues, isComplete: !isTimedOut && check.slides.count == count, slideCount: count,
+        return outcome(issues, isComplete: stopped == nil && check.slides.count == count, slideCount: count,
                        safe: safe, safeSlideCount: safeSlides, thumbnailCount: thumbnails)
     }
 

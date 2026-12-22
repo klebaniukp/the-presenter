@@ -145,12 +145,18 @@ struct PPTXCheckTests {
              "The deck is built in an unusual way and was not checked. Open it in PowerPoint and save it again."),
             (PPTXCheck.partlyChecked, "pptx.partly-checked", .amber,
              "The deck is too large to be checked fully. Test it before the show."),
+            (PPTXCheck.videosLeft, "pptx.partly-checked", .amber,
+             "A video in this deck could not be checked in time, so the videos after it were not checked."),
             (PPTXCheck.empty, "pptx.empty", .red, "The deck has no visible slides."),
             (PPTXCheck.fontMissing(["B", "a"]), "pptx.font-missing", .amber,
              "These fonts are missing and text may shift: a, B."),
             (PPTXCheck.fontEmbedded(["A"]), "pptx.font-embedded", .note, "These fonts come from the deck itself: A."),
             (PPTXCheck.mediaLinked, "pptx.media-linked", .amber,
              "Some media are not in the file and will not play. Ask for the deck with media included."),
+            (PPTXCheck.mediaMissing, "pptx.media-linked", .amber,
+             "Some sounds or pictures are missing from the file. Ask for the deck with media included."),
+            (PPTXCheck.videoUnchecked(on: [2]), "pptx.video-unchecked", .amber,
+             "On slide 2: this video's format cannot be checked here and may not play; convert it to MP4."),
             (PPTXCheck.linked, "pptx.links", .amber,
              "The deck is linked to other files and PowerPoint may ask to update them."),
             (PPTXCheck.macros, "pptx.macros", .amber, "The deck contains macros and PowerPoint may ask about them."),
@@ -498,14 +504,178 @@ struct PPTXCheckTests {
         #expect(found.left == [])
     }
 
-    @Test func aVideoOfAnotherTypeIsNotChecked() async throws {
+    @Test func aVideoOfAnotherFormatIsNamedWithItsSlide() async throws {
         let calls = VideoCalls()
         var check = checker()
         check.videoCheck = calls.check()
-        let found = try await checked(videoDeck(["movie.webm", "movie.mp4"]), with: check)
-        #expect(found.report.issues == [PPTXCheck.partlyChecked])
+        let found = try await checked(videoDeck(["movie.webm", "movie.mp4", "movie.MKV"]), with: check)
+        #expect(found.report.issues == [PreflightIssue(
+            id: "pptx.video-unchecked", severity: .amber,
+            text: "On slides 1, 3: this video's format cannot be checked here and may not play; convert it to MP4.",
+            slides: [])])
         #expect(!found.report.isComplete)
         #expect(calls.calls.map(\.file.pathExtension) == ["mp4"])
+        #expect(found.left == [])
+    }
+
+    @Test func phoneVideosAreChecked() async throws {
+        let calls = VideoCalls()
+        var check = checker()
+        check.videoCheck = calls.check()
+        let found = try await checked(videoDeck(["a.3gp", "b.3G2"]), with: check)
+        #expect(found.report.issues == [])
+        #expect(calls.calls.map(\.file.lastPathComponent) == ["pptx-video-1.3gp", "pptx-video-2.3g2"])
+    }
+
+    @Test func soundOfAVideoThatCannotBeDecodedIsToldWithItsSlide() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let clip = try await TestMovie(folder: folder).clipWithSound(unknown: 1)
+        let found = try await checked(videoDeck(["movie.mov"], content: clip))
+        #expect(found.texts == ["On slide 1: \(PreflightIssue.videoSoundUnplayable.text)"])
+        #expect(found.report.result.status == .amber)
+    }
+
+    // MARK: Sounds and pictures that are not in the file
+
+    @Test func aSoundOrPictureThatAShapeUsesAndTheFileLacksIsReported() async throws {
+        let sound = Deck.video(media: "rIdM", link: "rIdA", element: "audioFile")
+        let picture = { (id: String) in "<p:pic><p:blipFill><a:blip r:embed=\"\(id)\"/></p:blipFill></p:pic>" }
+        let click = "<p:sp><p:nvSpPr><p:cNvPr id=\"7\" name=\"\"><a:hlinkClick r:id=\"\">"
+            + "<a:snd r:embed=\"rIdS\"/></a:hlinkClick></p:cNvPr></p:nvSpPr></p:sp>"
+        let found = try await checked(deck([
+            Slide("slide1.xml", shapes: sound,
+                  relationships: [Relationship("rIdM", "media", "../media/gone.m4a"),
+                                  Relationship("rIdA", "audio", "../media/gone.m4a")]),
+            Slide("slide2.xml", shapes: picture("rIdP"),
+                  relationships: [Relationship("rIdP", "image", "../media/gone.png")]),
+            Slide("slide3.xml", shapes: click, relationships: [Relationship("rIdS", "audio", "../media/gone.wav")]),
+        ]))
+        var expected = PPTXCheck.mediaMissing
+        expected.slides = [1, 2, 3]
+        #expect(found.report.issues == [expected])
+        #expect(found.report.result.status == .amber)
+        #expect(expected.id == "pptx.media-linked")
+    }
+
+    @Test func deadRelationshipsThatNoShapeUsesAreNothing() async throws {
+        // Relationships to nothing that no shape points to, a shape that points to no relationship, and a sound
+        // that is there under one of its two names.
+        let shapes = "<p:pic><p:blipFill><a:blip r:embed=\"\"/></p:blipFill></p:pic>"
+            + Deck.video(media: "rIdM", link: "rIdA", element: "audioFile")
+        var made = deck([Slide("slide1.xml", shapes: shapes, relationships: [
+            Relationship("rIdOld", "image", "../media/gone.png"), Relationship("rIdOldSound", "audio", "NULL"),
+            Relationship("rIdPoster", "image", "../media/poster.png"),
+            Relationship("rIdM", "media", "../media/tone.m4a"), Relationship("rIdA", "audio", "../media/gone.m4a"),
+        ])])
+        made["ppt/media/tone.m4a"] = "sound"
+        made["ppt/media/poster.png"] = "poster"
+        let found = try await checked(made)
+        #expect(found.report.issues == [])
+        #expect(found.report.result.status == .green)
+    }
+
+    // MARK: Hidden slides
+
+    private static let hiddenAttribute = "show=\"0\""
+
+    @Test func aBrokenVideoOnAHiddenSlideIsNotRed() async throws {
+        var made = deck([Slide("slide1.xml"),
+                         Slide("slide2.xml", shapes: Deck.video(),
+                               relationships: Deck.videoRelationships("../media/movie.mp4"),
+                               attributes: Self.hiddenAttribute)])
+        made["ppt/media/movie.mp4"] = "no video"
+        let found = try await checked(made)
+        #expect(found.issue("pptx.video") == PreflightIssue(
+            id: "pptx.video", severity: .amber, text: "On hidden slide 2: \(cannotBePlayed)", slides: []))
+        #expect(found.ids == ["pptx.hidden", "pptx.video"])
+        #expect(found.issue("pptx.hidden")?.text == "1 hidden slide is skipped.")
+        #expect(found.report.result.status == .amber)
+
+        // The same video on a visible slide as well stays red.
+        var shown = deck([videoSlide("slide1.xml", "movie.mp4"),
+                          Slide("slide2.xml", shapes: Deck.video(),
+                                relationships: Deck.videoRelationships("../media/movie.mp4"),
+                                attributes: Self.hiddenAttribute)])
+        shown["ppt/media/movie.mp4"] = "no video"
+        let both = try await checked(shown)
+        #expect(both.issue("pptx.video")?.severity == .red)
+        #expect(both.issue("pptx.video")?.text == "On slides 1, 2: \(cannotBePlayed)")
+    }
+
+    @Test func otherFaultsOfHiddenSlidesAloneAreAmberAndSayIt() async throws {
+        var made = deck([
+            Slide("slide1.xml"),
+            Slide("slide2.xml", shapes: Deck.video(),
+                  relationships: Deck.videoRelationships("../media/movie.wmv"), attributes: Self.hiddenAttribute),
+            Slide("slide3.xml", relationships: [.external("rId5", "video")], attributes: Self.hiddenAttribute),
+            Slide("slide4.xml", relationships: [.external("rId5", "video")], attributes: Self.hiddenAttribute),
+        ])
+        made["ppt/media/movie.wmv"] = "windows"
+        let found = try await checked(made)
+        var windows = PPTXCheck.videoFormat
+        windows.severity = .amber
+        windows.text += " The slide is hidden."
+        windows.slides = [2]
+        var linked = PPTXCheck.mediaLinked
+        linked.text += " The slides are hidden."
+        linked.slides = [3, 4]
+        #expect(found.issue("pptx.video-format") == windows)
+        #expect(found.issue("pptx.media-linked") == linked)
+        #expect(found.report.result.status == .amber)
+    }
+
+    @Test(arguments: [(isVideoHidden: true, severity: IssueSeverity.amber), (false, .red)])
+    func linkedMediaAreRedForAVideoOfAVisibleSlideOnly(isVideoHidden: Bool, severity: IssueSeverity) async throws {
+        // The other slide has a linked picture, which is amber wherever it is.
+        let found = try await checked(deck([
+            Slide("slide1.xml", relationships: [.external("rId5", isVideoHidden ? "image" : "video")]),
+            Slide("slide2.xml", relationships: [.external("rId5", isVideoHidden ? "video" : "image")],
+                  attributes: Self.hiddenAttribute),
+        ]))
+        var expected = PPTXCheck.mediaLinked
+        expected.severity = severity
+        expected.slides = [1, 2]
+        #expect(found.issue("pptx.media-linked") == expected)
+    }
+
+    // MARK: Checks that are left running
+
+    /// Each check that misses its deadline leaves a thread behind, and three of them stop all checking.
+    @Test func noFurtherVideoIsCheckedAfterOneThatTookTooLong() async throws {
+        let calls = VideoCalls()
+        var check = checker()
+        check.videoCheck = calls.check(answering: [.checkTimeout])
+        let found = try await checked(videoDeck(["a.mp4", "b.mp4", "c.mp4"]), with: check)
+        #expect(calls.calls.count == 1)
+        var left = PPTXCheck.videosLeft
+        left.slides = [2, 3]
+        // Not that the deck is too large: it is not.
+        #expect(found.report.issues.first == left)
+        #expect(found.ids == ["pptx.partly-checked", "pptx.video"])
+        #expect(found.issue("pptx.video")?.text == "On slide 1: \(PreflightIssue.checkTimeout.text)")
+        #expect(!found.report.isComplete)
+        #expect(found.left == [])
+    }
+
+    @Test func noFurtherVideoIsWrittenAfterOneThatStalled() async throws {
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        // Read now: the first deck read does it inside the watched work, which can take seconds on a loaded Mac.
+        _ = macFonts.has("Helvetica")
+        var limits = LibraryLimits()
+        limits.copyStallSeconds = 8
+        var check = checker(limits)
+        check.freeSpace = { _ in // stands in for a disk that hangs
+            asked.withLock { $0 += 1 }
+            Thread.sleep(forTimeInterval: 20)
+            return .max
+        }
+        let found = try await checked(videoDeck(["a.mp4", "b.mp4", "c.mp4"]), with: check)
+        #expect(asked.withLock { $0 } == 1)
+        #expect(found.ids == ["check.timeout", "pptx.partly-checked"])
+        #expect(found.texts.last == PPTXCheck.videosLeft.text)
+        #expect(!found.report.isComplete)
+        #expect(found.left == [])
     }
 
     @Test func onlySoManyVideosAreChecked() async throws {

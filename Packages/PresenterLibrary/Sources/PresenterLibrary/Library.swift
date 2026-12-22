@@ -43,6 +43,7 @@ public actor Library {
     private var jobTasks: [UUID: Task<Void, Never>] = [:] // by `Job.work`; one that has ended may still be cleaning up
     private var queued: Set<LibraryID> = []
     private var pending: ArraySlice<LibraryID> = [] // in order; one that is not in `queued` is skipped
+    private var isPaused = false // too many threads are held; goes on when one returns
 
     private var subscribers: [UUID: AsyncStream<LibraryChange>.Continuation] = [:]
     private var closing: Task<Void, Never>?
@@ -321,7 +322,7 @@ public actor Library {
         try processAgain(record)
     }
 
-    /// Checks the file again and makes new assets. The present ones are kept until then.
+    /// Checks the file again and makes new assets. The present ones are kept until then, and also if that fails.
     public func recheck(_ id: LibraryID) throws(LibraryError) { try processAgain(changeable(id)) }
 
     /// The entry stays as it is, `interrupted`, until `recheck`.
@@ -417,15 +418,14 @@ public actor Library {
     }
 
     private func startNextJob() {
-        while job == nil, !isClosed, let id = pending.popFirst() {
-            guard queued.remove(id) != nil, var record = records[id] else { continue }
-            guard abandoned.count < limits.abandonedThreads else {
-                // Each of them still holds a thread, and may hold much memory.
-                record.report = PreflightReport(issues: [.checkTimeout], isComplete: false)
-                record.processing = .done
-                settle(record)
+        while job == nil, !isClosed, !isPaused, let id = pending.first {
+            guard queued.contains(id), var record = records[id] else {
+                _ = pending.popFirst()
                 continue
             }
+            if pauseIfThreadsAreHeld() { return }
+            _ = pending.popFirst()
+            queued.remove(id)
             let new = Job(id: id, work: UUID(), earlierAttempts: record.attempts)
             record.attempts = min(record.attempts, limits.attempts) + 1
             do {
@@ -442,6 +442,21 @@ public actor Library {
             sendChanged(id)
             start(new, record)
         }
+    }
+
+    /// Work that was given up on still holds its thread, and may hold much memory, so no more is put at risk. That says
+    /// nothing about the files in the queue: they stay `waiting`, in this run until a thread returns, else for the next.
+    private func pauseIfThreadsAreHeld() -> Bool {
+        isPaused = abandoned.isFull(limit: limits.abandonedThreads) { [weak self] in
+            Task { [weak self] in await self?.goOn() }
+        }
+        if isPaused { LibraryLog.logger.error("checks paused: too many threads do not answer") }
+        return isPaused
+    }
+
+    private func goOn() {
+        isPaused = false
+        startNextJob()
     }
 
     private func start(_ job: Job, _ record: LibraryRecord) {
@@ -517,7 +532,7 @@ public actor Library {
     }
 
     private func publish(_ outcome: ProcessingOutcome, of job: Job, _ record: LibraryRecord) {
-        guard outcome.hasFolder else {
+        guard outcome.hasFolder, !Self.keepsAssets(of: record, after: outcome) else {
             var record = record
             finish(&record, with: outcome)
             return settle(record)
@@ -543,17 +558,33 @@ public actor Library {
         }
     }
 
-    /// `generation` if the outcome has a new folder.
+    /// Whether the check made less than there is already. The content never changes, and `setPDFNotes` empties the assets,
+    /// so those in the record are still right: a check that found no room must not take them away.
+    private static func keepsAssets(of record: LibraryRecord, after outcome: ProcessingOutcome) -> Bool {
+        guard let assets = record.assets else { return false }
+        // Images are their own safe-mode copy, and this says that something has happened to them.
+        if assets.safe == .content, outcome.report.issues.contains(.fileDamaged) { return false }
+        return outcome.safe == .none && assets.safe != .none || !outcome.hasFolder && assets.thumbnailCount > 0
+    }
+
+    /// `generation` if the outcome has a new folder, which is then published.
     private func finish(_ record: inout LibraryRecord, with outcome: ProcessingOutcome, generation: Int? = nil) {
         record.report = outcome.report
         record.slideCount = outcome.slideCount ?? record.slideCount
+        record.processing = .done
+        if let assets = record.assets, Self.keepsAssets(of: record, after: outcome) {
+            if outcome.safe == .none, assets.safe != .none {
+                record.report.issues.removeAll { $0.id == PageCheck.assetsMissing.id }
+                record.report.issues.append(.assetsKept)
+            }
+            return
+        }
         record.assets = LibraryRecord.Assets(
             generation: generation ?? record.assets?.generation ?? 0, safe: outcome.safe,
             safeSlideCount: outcome.safeSlideCount, thumbnailCount: outcome.thumbnailCount)
-        record.processing = .done
     }
 
-    /// When there is no room to begin: the entry can be used, without assets.
+    /// When there is no room to begin: the entry can be used, with the assets it has, if any.
     private static func outcomeWithoutCheck(_ kind: ItemKind) -> ProcessingOutcome {
         // Images are their own safe-mode copy, so the text would be wrong for them.
         ProcessingOutcome(report: PreflightReport(issues: kind == .images ? [] : [PageCheck.assetsMissing],

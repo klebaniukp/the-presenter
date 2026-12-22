@@ -5,6 +5,9 @@ import PresenterPlayers
 import Testing
 @testable import PresenterLibrary
 
+/// What only catches a hang: a loaded Mac may take long.
+private let patience = 60
+
 // MARK: Import
 
 @Test func anImportBecomesACheckedEntry() async throws {
@@ -644,29 +647,285 @@ import Testing
     }
 }
 
-@Test func afterThreeAbandonedThreadsNoCheckStarts() async throws {
+/// Work that does not return until the test lets it; two minutes at most.
+private final class HungWork: Sendable {
+    private let hasBegun = OSAllocatedUnfairLock(initialState: false)
+    private let gate = DispatchSemaphore(value: 0)
+
+    /// Comes back when the caller has given up. The work still has its thread then.
+    func start(_ abandoned: AbandonedWork) async throws {
+        for stall in [0.2, 2, 20] {
+            let held = abandoned.count
+            await #expect(throws: BlockingError.stalled) {
+                try await runBlocking(stall: stall, abandoned: abandoned) { _ in
+                    self.hasBegun.withLock { $0 = true }
+                    _ = self.gate.wait(timeout: .now() + 120)
+                }
+            }
+            if hasBegun.withLock({ $0 }) { return }
+            // The Mac is loaded, and the time was up before the work began, so that it never does. Again, with more.
+            try await eventually(within: patience) { abandoned.count == held }
+        }
+        Issue.record("the work never began in time")
+    }
+
+    func end() { gate.signal() }
+}
+
+@Test func whileThreeThreadsAreHeldChecksWaitAndThenGoOn() async throws {
     try await LibraryPlace.with { place in
         let library = try await place.open()
         let first = try await library.added(try place.file("1.pdf", "1")).id
-        let checked = try await library.reaches(.done, first)
-        let hung = AsyncGate()
-        for _ in 0..<3 {
-            await #expect(throws: BlockingError.timedOut) {
-                try await withDeadline(seconds: 0.01, abandoned: place.abandoned) { await hung.waitIgnoringCancellation() }
+        let checked = try await library.reaches(.done, first, within: patience)
+        let hung = (0..<3).map { _ in HungWork() }
+        for work in hung { try await work.start(place.abandoned) }
+        #expect(place.abandoned.count == 3)
+
+        let log = await ChangeLog.of(library)
+        let second = try await library.added(try place.file("2.pdf", "2")).id
+        try await library.recheck(first)
+        let third = try await library.added(try place.file("3.pdf", "3")).id
+        await library.cancelProcessing(third)
+        // Not started, and nothing untrue is said of the files. A good safe-mode copy is not lost by it.
+        #expect(place.fake.jobs.count == 1)
+        #expect(await library.entry(id: second)?.processing == .waiting)
+        #expect(await library.entry(id: second)?.report.issues == [])
+        #expect(await library.entry(id: second)?.report.result.status == .unchecked)
+        #expect(await library.entry(id: first)?.safeMode == checked.safeMode)
+        #expect(try place.onDisk(second).processing == .waiting)
+        #expect(try place.onDisk(second).attempts == 0)
+        try await eventually(within: patience) { log.entries.count == 4 }
+
+        // One returns, two are still held: that is below the limit.
+        hung[0].end()
+        #expect(try await library.reaches(.done, second, within: patience).report.result.status == .green)
+        #expect(try await library.reaches(.done, first, within: patience).report.result.status == .green)
+        #expect(place.abandoned.count == 2)
+        #expect(await library.entry(id: third)?.processing == .interrupted)
+        #expect(place.fake.jobs.count == 3)
+        for work in hung { work.end() }
+        await library.close()
+        #expect(log.entries.allSatisfy { !$0.report.issues.contains(.checkTimeout) })
+    }
+}
+
+@Test func aCheckThatWaitedForThreadsIsMadeInTheNextRun() async throws {
+    try await LibraryPlace.with { place in
+        let library = try await place.open()
+        let hung = (0..<3).map { _ in HungWork() }
+        for work in hung { try await work.start(place.abandoned) }
+        let id = try await library.added(try place.file("Talk.pdf")).id
+        await library.close()
+        #expect(place.fake.jobs.isEmpty)
+
+        // A return after the end changes nothing in the library that is closed.
+        for work in hung { work.end() }
+        try await eventually(within: patience) { place.abandoned.count == 0 }
+        #expect(try place.onDisk(id).processing == .waiting)
+        let next = try await place.open()
+        #expect(place.fake.jobs.isEmpty)
+        await next.resumeUnfinished()
+        #expect(try await next.reaches(.done, id, within: patience).report.result.status == .green)
+        await next.close()
+    }
+}
+
+/// A bad stick, taken out: the next deck is as good as any.
+@Test func afterThreeStalledImportsThatEndedTheNextFileIsChecked() async throws {
+    try await LibraryPlace.with { place in
+        let gate = DispatchSemaphore(value: 0)
+        var limits = LibraryLimits()
+        limits.copyStallSeconds = 0.3
+        let bad = try await place.open(limits: limits, copier: .stepping {
+            if case .willCreate = $0 { _ = gate.wait(timeout: .now() + 60) }
+        })
+        for number in 0..<3 {
+            await #expect(throws: ImportError.sourceStalled) {
+                try await bad.importFile(at: try place.file("bad \(number).pdf", "\(number)"))
             }
         }
-        #expect(place.abandoned.count == 3)
-        let second = try await library.added(try place.file("2.pdf", "2")).id
-        let skipped = try await library.reaches(.done, second)
-        #expect(skipped.report.issues.map(\.id) == ["check.timeout"])
-        #expect(skipped.report.result.status == .red)
-        #expect(try place.onDisk(second).attempts == 0)
-        // A good safe-mode copy is not lost by it.
-        try await library.recheck(first)
-        #expect(try await library.reaches(.done, first).safeMode == checked.safeMode)
-        #expect(place.fake.jobs.count == 1)
-        hung.open()
+        for _ in 0..<3 { gate.signal() }
+        try await eventually(within: patience) { place.abandoned.droppedCount == 3 }
+        #expect(place.abandoned.count == 0)
+        await bad.close()
+
+        // The same count, with the usual stall time.
+        let library = try await place.open()
+        let id = try await library.added(try place.file("Good.pdf")).id
+        let done = try await library.reaches(.done, id, within: patience)
+        #expect(done.report.result.status == .green)
+        #expect(done.safeMode != nil)
         await library.close()
+    }
+}
+
+// MARK: A recheck that cannot make new assets
+
+/// The real pictures of a PDF, on a disk that fills up.
+@Test func aRecheckWithoutRoomKeepsTheSafeCopy() async throws {
+    try await LibraryPlace.with { place in
+        let bench = try Bench()
+        defer { bench.remove() }
+        let free = OSAllocatedUnfairLock(initialState: Int64.max)
+        var writer = AssetWriter(abandoned: place.abandoned)
+        writer.freeSpace = { _ in free.withLock { $0 } }
+        place.fake.set { [writer] in try await writer.process($0) }
+        var library = try await place.open()
+        let source = try bench.pdf(pages: 3) { page, context in context.fill(CGRect(x: 20, y: 20, width: 40 * page, height: 60)) }
+        let id = try await library.added(source).id
+        let before = try await library.reaches(.done, id, within: patience)
+        #expect(before.report.result == PreflightResult(status: .green))
+        #expect(before.safeMode?.slideCount == 3)
+
+        free.withLock { $0 = LibraryLimits().freeBytes - 1 }
+        try await library.recheck(id)
+        let after = try await library.reaches(.done, id, within: patience)
+        #expect(after.safeMode == before.safeMode)
+        #expect(after.thumbnailCount == 3)
+        // Every page was looked at and is good: green, with a note on what was not done.
+        #expect(after.report.result.status == .green)
+        #expect(after.report.issues == [.assetsKept])
+
+        // It stays through the next run, and can be played.
+        await library.close()
+        library = try await place.open()
+        #expect(await library.entries == [after])
+        let safe = try #require(after.safeMode?.directory)
+        #expect(try place.names(place.root.appendingPathComponent(safe)) == ["0001.jpg", "0002.jpg", "0003.jpg", "manifest.json"])
+        let item = after.makeItem()
+        let root = library.root
+        try await MainActor.run {
+            _ = try OwnPlayerFactory(libraryRoot: root, outputPixelSize: CGSize(width: 100, height: 100))
+                .makePlayer(for: item, mode: .safeMode)
+        }
+
+        // With room again, a recheck makes a new one and the note goes.
+        free.withLock { $0 = .max }
+        try await library.recheck(id)
+        let renewed = try await library.reaches(.done, id, within: patience)
+        #expect(renewed.report.issues == [])
+        #expect(renewed.safeMode?.directory == "items/\(id.log)/assets-2/safe")
+
+        // The other notes side: the old copy is wrong now, so it goes, room or not.
+        free.withLock { $0 = 0 }
+        try await library.setPDFNotes(.right, for: id)
+        let other = try await library.reaches(.done, id, within: patience)
+        #expect(other.safeMode == nil)
+        #expect(other.thumbnailCount == 0)
+        #expect(other.report.issues.contains(PageCheck.assetsMissing))
+        #expect(!other.report.issues.contains(.assetsKept))
+        await library.close()
+        library = try await place.open()
+        #expect(try place.names(place.paths.itemFolder(id)).count == 2)
+        #expect(await library.entries.first?.safeMode == nil)
+        await library.close()
+    }
+}
+
+@Test func anImageRecheckThatCannotBeginKeepsItsSafeMode() async throws {
+    try await LibraryPlace.with { place in
+        place.fake.set { job in
+            var outcome = FakeProcessing.pictures(job)
+            outcome.safe = .content
+            return outcome
+        }
+        try place.file("Pictures/a.jpg")
+        let library = try await place.open()
+        let id = try await library.added(place.stick.appendingPathComponent("Pictures")).id
+        let before = try await library.reaches(.done, id, within: patience)
+        #expect(before.safeMode?.directory == before.libraryPath)
+        try await eventually(within: patience) { (try? place.staged().isEmpty) == true }
+
+        chmod(place.paths.stagingFolder.path, 0o500)
+        try await library.recheck(id)
+        let after = try await library.reaches(.done, id, within: patience)
+        #expect(place.fake.jobs.count == 1) // it did not begin
+        #expect(after.safeMode == before.safeMode)
+        #expect(after.thumbnailCount == before.thumbnailCount)
+        #expect(after.report.result.status == .unchecked)
+        #expect(after.report.issues == [.assetsKept])
+
+        chmod(place.paths.stagingFolder.path, 0o700)
+        try await library.recheck(id)
+        #expect(try await library.reaches(.done, id, within: patience).report.result == PreflightResult(status: .green))
+        await library.close()
+    }
+}
+
+@Test func whateverStopsARecheckTheAssetsStay() async throws {
+    enum Failure: CaseIterable { case timeout, onlyThumbnails, attemptNotSaved, notMoved, recordNotSaved }
+    for failure in Failure.allCases {
+        try await LibraryPlace.with { place in
+            let isSecond = OSAllocatedUnfairLock(initialState: false)
+            var library = try await place.open(step: { step in
+                guard isSecond.withLock({ $0 }), let name = try? place.items().first else { return }
+                let folder = place.paths.itemsFolder.appendingPathComponent(name)
+                switch (step, failure) {
+                case (.attemptSaved, .notMoved): try? Data().write(to: folder.appendingPathComponent("assets-2"))
+                case (.assetsMoved, .recordNotSaved): chmod(folder.path, 0o500)
+                default: break
+                }
+            })
+            let id = try await library.added(try place.file("Talk.pdf")).id
+            let before = try await library.reaches(.done, id, within: patience)
+            isSecond.withLock { $0 = true }
+            place.fake.set { job in
+                var outcome = FakeProcessing.pictures(job)
+                guard failure == .timeout || failure == .onlyThumbnails else { return outcome }
+                outcome.safe = .none
+                outcome.safeSlideCount = 0
+                outcome.thumbnailCount = failure == .timeout ? 0 : 1
+                let first = failure == .timeout ? PreflightIssue.checkTimeout : PageCheck.assetsMissing
+                outcome.report = PreflightReport(issues: [first], isComplete: failure != .timeout)
+                return outcome
+            }
+            let folder = place.paths.itemFolder(id)
+            if failure == .attemptNotSaved {
+                // `recheck` itself has to get through.
+                let gate = AsyncGate()
+                let other = try await library.added(try place.file("Other.pdf", "other")).id
+                try await library.reaches(.done, other, within: patience)
+                place.fake.set { job in
+                    await gate.waitIgnoringCancellation()
+                    return FakeProcessing.pictures(job)
+                }
+                try await library.recheck(other)
+                try await gate.waitUntilEntered()
+                try await library.recheck(id)
+                chmod(folder.path, 0o500)
+                gate.open()
+            } else {
+                try await library.recheck(id)
+            }
+            let after = try await library.reaches(.done, id, within: patience)
+            #expect(after.safeMode == before.safeMode, "\(failure)")
+            #expect(after.thumbnailCount == 1, "\(failure)")
+            let status: PreflightStatus = switch failure {
+            case .timeout: .red
+            case .attemptNotSaved: .unchecked
+            case .onlyThumbnails, .notMoved, .recordNotSaved: .green
+            }
+            #expect(after.report.result.status == status, "\(failure)")
+            #expect(after.report.issues.last == .assetsKept, "\(failure)")
+            #expect(!after.report.issues.contains(PageCheck.assetsMissing), "\(failure)")
+            if failure == .timeout || failure == .onlyThumbnails {
+                // Nothing is left in the way of the next generation.
+                #expect(try !place.names(folder).contains("assets-2"), "\(failure)")
+                place.fake.set(nil)
+                try await library.recheck(id)
+                let renewed = try await library.reaches(.done, id, within: patience)
+                #expect(renewed.safeMode?.directory == "items/\(id.log)/assets-2/safe", "\(failure)")
+                #expect(renewed.report.issues == [], "\(failure)")
+                await library.close()
+                return
+            }
+            await library.close()
+            chmod(folder.path, 0o700)
+            library = try await place.open()
+            #expect(await library.entry(id: id)?.safeMode == before.safeMode, "\(failure)")
+            #expect(try place.names(folder.appendingPathComponent("assets-1/safe")) == ["0001.jpg"], "\(failure)")
+            await library.close()
+        }
     }
 }
 
