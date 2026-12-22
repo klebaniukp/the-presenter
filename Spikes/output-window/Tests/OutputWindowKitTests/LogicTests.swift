@@ -8,11 +8,6 @@ private let other = 200
 private let us = 300
 private let terminal = 400
 
-/// The main display, 2560 x 1440, and a second one to its right.
-private let target = Display(
-    id: 1, uuid: "uuid-A", bounds: CGRect(x: 0, y: 0, width: 2560, height: 1440), mirrored: false)
-private let second = Display(
-    id: 2, uuid: "uuid-B", bounds: CGRect(x: 2560, y: 0, width: 1920, height: 1080), mirrored: false)
 private let mirroredTarget = Display(id: 1, uuid: "uuid-A", bounds: target.bounds, mirrored: true)
 
 private let full = target.bounds

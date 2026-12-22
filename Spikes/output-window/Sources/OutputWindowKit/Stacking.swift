@@ -71,7 +71,11 @@ public func safetyResult(expected: Exit, fired: Exit?, windowListed: Bool) -> Bo
 /// the highest of them is taken as shielding. Nothing below the engine's layer is tried, and then
 /// every value is limited to shielding + 1.
 public func ladder(engineLayer: Int, named: [Int]) -> [Int] {
-    let limit = named.max().map { $0 + 1 } ?? .max
     let candidates = (named + [engineLayer, engineLayer + 1]).filter { $0 >= engineLayer }
-    return Set(candidates.map { min($0, limit) }).sorted()
+    return Set(candidates.map { limitedLevel($0, named: named) }).sorted()
+}
+
+/// `level`, but not above shielding + 1, which is just below the cursor.
+public func limitedLevel(_ level: Int, named: [Int]) -> Int {
+    min(level, named.max().map { $0 + 1 } ?? .max)
 }
