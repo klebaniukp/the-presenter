@@ -77,9 +77,28 @@ private func summary(_ found: [PreflightIssue]) -> [String] {
         == ["image.truncated amber [1, 3]", "image.huge amber [3]", "image.animated amber [1]"])
 }
 
+@Test func cutNotesAreNamedWithTheirPagesWhateverTheNotesSide() {
+    var cut = plain
+    cut.hasCutNotes = true
+    #expect(summary(issues([plain, cut])) == ["pdf.notes-shortened amber [2]"])
+    #expect(summary(issues([cut], notes: true)) == ["pdf.notes-shortened amber [1]"])
+}
+
+@Test(arguments: [
+    ("abc", 3, "abc"), ("abcd", 3, "abc"), ("abc", 0, ""), ("", 0, ""),
+    ("a\u{E9}b", 2, "a"), // two bytes that do not fit are left out whole
+    ("e\u{301}x", 2, ""), // a letter and its accent are one character
+    ("a\r\nb", 2, "a"), // and so are the two ends of a line
+    ("ab\u{1F468}\u{200D}\u{1F469}cd", 8, "ab"),
+])
+func textIsCutAtACharacterBoundary(text: String, bytes: Int, expected: String) {
+    #expect(PageCheck.shortened(text, to: bytes) == expected)
+}
+
 @Test func theTextsAreThoseOfTheCatalogue() {
     let all = [PageCheck.filePassword, PageCheck.assetsMissing, PageCheck.pageSlow, PageCheck.pageUnreadable,
-               PageCheck.pdfWide, PageCheck.pdfBlank, PageCheck.pdfComments]
+               PageCheck.pdfWide, PageCheck.pdfBlank, PageCheck.pdfComments, PageCheck.notesShortened,
+               PageCheck.partlyPrepared]
     #expect(all.map { "\($0.id)|\($0.severity)|\($0.text)" } == [
         "file.password|red|The file needs a password. Ask the speaker for an unlocked copy.",
         "assets.missing|amber|There is no safe-mode copy, so nothing takes over if this item fails.",
@@ -88,5 +107,8 @@ private func summary(_ found: [PreflightIssue]) -> [String] {
         "pdf.wide|amber|The pages are very wide and may show speaker notes. Choose where the notes are.",
         "pdf.blank|amber|Every page is white. The file may be damaged.",
         "pdf.comments|note|Comments in the PDF are shown only as speaker notes.",
+        "pdf.notes-shortened|amber|Some speaker notes are too long and are cut short in the safe-mode copy.",
+        "deck.partly-checked|amber|Preparing the deck took too long, so it was only partly prepared. "
+            + "Test it before the show.",
     ])
 }

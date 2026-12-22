@@ -4,9 +4,9 @@ import Foundation
 import ImageIO
 import os
 import PresenterCore
-import PresenterPlayers
 import Testing
 @testable import PresenterLibrary
+@testable import PresenterPlayers
 
 // MARK: Fixtures
 
@@ -180,6 +180,27 @@ struct Bench {
     }
 
     fileprivate func png(_ colour: Colour) throws -> (Data, String) { (try TestPictures.file(.png, pictures: [solid(colour)]), "png") }
+}
+
+/// The memory of the process at this moment: its footprint, which also counts what macOS has compressed. The resident
+/// size does not, and text packs well.
+private func memoryFootprint() -> Int64 {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+    let port = task_self_trap()
+    defer { mach_port_deallocate(port, port) }
+    let result = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            task_info(port, task_flavor_t(TASK_VM_INFO), $0, &count)
+        }
+    }
+    #expect(result == KERN_SUCCESS)
+    return Int64(info.phys_footprint)
+}
+
+extension PDFPageSource {
+    /// Of the thread this actor runs on.
+    fileprivate func drawingThreadQoS() -> qos_class_t { qos_class_self() }
 }
 
 private let goodPage = "/MediaBox [0 0 320 180]"
@@ -523,6 +544,114 @@ private func summary(_ outcome: ProcessingOutcome) -> [String] {
         #expect(try bench.manifest().slides.map(\.notes) == [nil, "say hello"])
     }
 
+    // MARK: Speaker notes
+
+    /// `pages` pages that all list one comment.
+    private func commented(_ bench: Bench, pages: Int, text: String) throws -> URL {
+        try bench.rawPDF(pages: Array(repeating: goodPage + " /Annots [\(pages + 3) 0 R]", count: pages), objects: [
+            "<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents (\(text)) >>",
+        ])
+    }
+
+    /// 100 pages with one comment of 4 MB: without the limits the writer holds half a gigabyte. Measured in a process of
+    /// its own: memory that other tests have freed is used again and would hide the growth.
+    @Test func aLargeCommentSharedByManyPagesIsCutAndNotHeld() async {
+        await #expect(processExitsWith: .success) { try await AssetWriterTests.writeSharedComment() }
+    }
+
+    private static func writeSharedComment() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let url = try AssetWriterTests().commented(bench, pages: 100, text: String(repeating: "note ", count: 800_000))
+        var limits = LibraryLimits()
+        limits.safeSide = 480 // the pictures are not what is measured
+        let before = memoryFootprint()
+        let most = OSAllocatedUnfairLock(initialState: before)
+
+        let outcome = try await writer(limits: limits).process(job(.pdf, url, bench) { _ in
+            let now = memoryFootprint()
+            most.withLock { $0 = max($0, now) }
+        })
+
+        let growth = most.withLock { $0 } - before
+        print("100 pages sharing a 4 MB comment: memory grew by \(growth / 1_000_000) MB")
+        #expect(growth < 250_000_000)
+        let all = Array(1...100)
+        #expect(summary(outcome) == ["pdf.blank amber []", "pdf.notes-shortened amber \(all)",
+                                     "pdf.comments note \(all)"])
+        #expect(outcome.safe == .folder && outcome.safeSlideCount == 100)
+        let notes = try bench.manifest().slides.map { $0.notes?.utf8.count }
+        #expect(notes == Array(repeating: limits.slideNoteBytes, count: 100))
+        let manifest = try Data(contentsOf: bench.safe.appendingPathComponent(SafeModeManifest.fileName))
+        #expect(manifest.count < 2_100_000)
+    }
+
+    @Test func notesAreCutAtTheLimitOfASlideAndOfTheDeck() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let url = try commented(bench, pages: 3, text: "abcdefghij")
+        var limits = LibraryLimits()
+        limits.slideNoteBytes = 8
+        limits.deckNoteBytes = 12
+
+        let outcome = try await writer(limits: limits).process(job(.pdf, url, bench))
+
+        #expect(try bench.manifest().slides.map(\.notes) == ["abcdefgh", "abcd", nil])
+        // A slide whose note found no room still counts as one with a comment.
+        #expect(summary(outcome) == ["pdf.blank amber []", "pdf.notes-shortened amber [1, 2, 3]",
+                                     "pdf.comments note [1, 2, 3]"])
+        #expect(outcome.safe == .folder)
+
+        let other = try Bench()
+        defer { other.remove() }
+        let whole = try await writer().process(job(.pdf, try commented(other, pages: 2, text: "abcdefghij"), other))
+        #expect(summary(whole) == ["pdf.blank amber []", "pdf.comments note [1, 2]"])
+        #expect(try other.manifest().slides.map(\.notes) == ["abcdefghij", "abcdefghij"])
+    }
+
+    // MARK: The deck's time
+
+    @Test(arguments: [ItemKind.pdf, .images]) func aDeckOverItsTimeIsOnlyPartlyPrepared(kind: ItemKind) async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let url = kind == .pdf
+            ? try bench.pdf(pages: 6) { _, context in writeText("x", at: CGPoint(x: 100, y: 100), on: context) }
+            : try bench.images((0..<6).map { _ in try bench.png(.red) })
+        var limits = LibraryLimits()
+        limits.deckSeconds = 5
+        let players = await Players()
+        await MainActor.run { players.prepare = { $0.delays = [3: 5.5] } } // the third slide uses up the time
+
+        let outcome = try await writer(players, limits: limits).process(job(kind, url, bench))
+
+        #expect(summary(outcome) == ["page.slow amber [3]", "deck.partly-checked amber []"]
+            + (kind == .pdf ? ["assets.missing amber []"] : []))
+        #expect(!outcome.report.isComplete)
+        #expect(outcome.safe == (kind == .images ? .content : SafePlacement.none))
+        #expect((outcome.slideCount, outcome.thumbnailCount) == (6, 3))
+        #expect(try bench.tree() == ["thumbs", "thumbs/0001.jpg", "thumbs/0002.jpg", "thumbs/0003.jpg"])
+        #expect(await players.drawn == [1, 2, 3])
+        #expect(await players.wereAllStopped)
+    }
+
+    // MARK: Priority
+
+    @Test @MainActor func theLibraryDrawsPDFPagesBelowTheShow() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let player = AssetWriter.player(kind: .pdf, url: try bench.pdf(), notes: nil, limits: LibraryLimits())
+        defer { player.stop() }
+        let source = try #require(Mirror(reflecting: player).descendant("source") as? PDFPageSource)
+
+        #expect(source.queue.qos == .utility)
+        // As the thread that draws has it, from a task of the priority the library's jobs have. Awaiting the task's
+        // value would raise its priority to the test's.
+        let running = await withCheckedContinuation { answer in
+            _ = Task.detached(priority: .utility) { answer.resume(returning: await source.drawingThreadQoS()) }
+        }
+        #expect(running == QOS_CLASS_UTILITY)
+    }
+
     // MARK: Image rows
 
     @Test func imageProblemsNameTheirSlides() async throws {
@@ -681,7 +810,9 @@ private func summary(_ outcome: ProcessingOutcome) -> [String] {
         #expect(summary(outcome) == ["assets.missing amber []"])
         #expect(outcome.safe == .none)
         #expect(!(try bench.tree()).contains { $0.hasPrefix("safe") })
-        #expect(outcome.thumbnailCount == (try bench.tree()).filter { $0.hasPrefix("thumbs/") }.count)
+        // Each page was looked at, so each has its thumbnail, though the copy ran out of room.
+        #expect(outcome.thumbnailCount == 3)
+        #expect(try bench.tree() == ["thumbs", "thumbs/0001.jpg", "thumbs/0002.jpg", "thumbs/0003.jpg"])
     }
 
     // MARK: Cancellation

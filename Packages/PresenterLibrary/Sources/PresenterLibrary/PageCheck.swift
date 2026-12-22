@@ -9,6 +9,7 @@ struct PageCheck: Sendable {
         var seconds: TimeInterval = 0 // that the drawing took
         var isWhite = false
         var hasComment = false // a PDF comment, shown only as a speaker note
+        var hasCutNotes = false // over the limit for notes
         var fileIssues: [PreflightIssue] = [] // what `checkImage` found in the file of this slide
     }
 
@@ -46,8 +47,23 @@ struct PageCheck: Sendable {
             issues.append(Self.pdfWide) // about the whole file
         }
         if slides.count == total, slides.allSatisfy(\.isWhite) { issues.append(Self.pdfBlank) }
+        add(Self.notesShortened, on: numbers(\.hasCutNotes))
         if pdfNotes == nil { add(Self.pdfComments, on: numbers(\.hasComment)) }
         return issues
+    }
+
+    /// `text`, or its beginning up to the last whole character that fits into `bytes` bytes of UTF-8.
+    static func shortened(_ text: String, to bytes: Int) -> String {
+        guard text.utf8.count > bytes else { return text }
+        var end = text.startIndex
+        var used = 0
+        while end < text.endIndex {
+            let next = text.index(after: end)
+            used += text.utf8.distance(from: end, to: next)
+            guard used <= bytes else { break }
+            end = next
+        }
+        return String(text[..<end]) // a copy of its own, so the long text is let go
     }
 
     private func isReadable(_ slide: Slide) -> Bool {
@@ -84,4 +100,10 @@ extension PageCheck {
         id: "pdf.blank", severity: .amber, text: "Every page is white. The file may be damaged.", slides: [])
     static let pdfComments = PreflightIssue(
         id: "pdf.comments", severity: .note, text: "Comments in the PDF are shown only as speaker notes.", slides: [])
+    static let notesShortened = PreflightIssue(
+        id: "pdf.notes-shortened", severity: .amber,
+        text: "Some speaker notes are too long and are cut short in the safe-mode copy.", slides: [])
+    static let partlyPrepared = PreflightIssue(
+        id: "deck.partly-checked", severity: .amber,
+        text: "Preparing the deck took too long, so it was only partly prepared. Test it before the show.", slides: [])
 }
