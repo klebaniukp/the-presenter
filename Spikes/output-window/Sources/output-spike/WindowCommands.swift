@@ -10,6 +10,7 @@ func runWindowCommand(_ command: Command) throws -> Int32 {
     var engine: Engine?
     var size = OutputSession.Size.full
     var isSafety = false
+    var askCapture: Bool?
     switch command {
     case .safety(let exit, let window):
         (options, rows) = (window, ["0"])
@@ -28,6 +29,11 @@ func runWindowCommand(_ command: Command) throws -> Int32 {
     case .reveal(let app, let level, let method, _, let window):
         (options, rows, engine) = (window, [app.row(10)], app)
         condition = Condition(name: "\(window.policy.rawValue)/\(method.rawValue)", level: limited(level))
+    case .capture(let app, let level, let output, let ask, let window):
+        (options, rows, engine) = (window, [app.row(13), app.row(14), app.row(15)], app)
+        condition = Condition(name: "\(window.policy.rawValue)/\(output.rawValue)", level: limited(level))
+        size = output.size
+        askCapture = ask
     case .help, .displays, .table, .selfCheck, .note:
         preconditionFailure("not a window command")
     }
@@ -41,6 +47,25 @@ func runWindowCommand(_ command: Command) throws -> Int32 {
         return 2
     }
 
+    // Before any session or window. Without the permission nothing of ScreenCaptureKit is reached.
+    var capturing: (permit: CapturePermit, stream: ScreenStream)?
+    var picture: PictureView?
+    if let askCapture {
+        let status = try withCapturePermission(
+            ScreenPermission(), ask: askCapture, say: { print($0) },
+            makeRun: {
+                let log = try RunLog(directory: runs, command: "capture-permission")
+                return try Run(rows: ["16"], condition: Condition(name: ""), sink: log, say: { print($0) })
+            },
+            then: { permit in
+                let view = PictureView()
+                picture = view
+                capturing = (permit, ScreenStream(picture: view))
+                return 0
+            })
+        guard status == 0 else { return status }
+    }
+
     let session: OutputSession
     do {
         session = try OutputSession(
@@ -50,7 +75,7 @@ func runWindowCommand(_ command: Command) throws -> Int32 {
             size: size, terminalPID: terminalPID,
             surroundings: OutputSession.Surroundings(
                 desktop: desktop, clock: SystemClock(), sources: SystemExits(),
-                makeWindow: { onDoubleClick in PanelWindow(onDoubleClick: onDoubleClick) }),
+                makeWindow: { onDoubleClick in PanelWindow(picture: picture, onDoubleClick: onDoubleClick) }),
             makeRun: {
                 let log = try RunLog(directory: runs, command: commandName)
                 return try Run(rows: rows, condition: condition, sink: log, say: { print($0) })
@@ -85,7 +110,7 @@ func runWindowCommand(_ command: Command) throws -> Int32 {
         var code: Int32 = 0
         do {
             try await measure(session) { session in
-                try await perform(command, session: session, enginePID: enginePID)
+                try await perform(command, session: session, enginePID: enginePID, capturing: capturing)
             }
             code = isSafety || session.run.measured ? 0 : 1
         } catch let refusal as SessionRefusal {
@@ -104,7 +129,10 @@ func runWindowCommand(_ command: Command) throws -> Int32 {
 }
 
 @MainActor
-private func perform(_ command: Command, session: OutputSession, enginePID: Int) async throws {
+private func perform(
+    _ command: Command, session: OutputSession, enginePID: Int,
+    capturing: (permit: CapturePermit, stream: ScreenStream)?
+) async throws {
     switch command {
     case .safety(let exit, let options):
         // Bounded, so that the window closes even if the watchdog should fail.
@@ -121,6 +149,11 @@ private func perform(_ command: Command, session: OutputSession, enginePID: Int)
     case .reveal(let engine, let level, let method, let cycles, _):
         try await reveal(
             session, engine: engine, enginePID: enginePID, level: limited(level), method: method, cycles: cycles)
+    case .capture(let engine, let level, _, _, _):
+        guard let capturing else { preconditionFailure("capture without permission") }
+        try await capture(
+            session, engine: engine, enginePID: enginePID, level: limited(level), permit: capturing.permit,
+            stream: capturing.stream, framesIn: runs)
     case .help, .displays, .table, .selfCheck, .note:
         preconditionFailure("not a window command")
     }

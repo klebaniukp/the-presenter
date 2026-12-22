@@ -6,6 +6,7 @@ public enum Command: Equatable, Sendable {
     case ladder(Engine, level: Int?, WindowOptions)
     case cover(Engine, level: Int, WindowOptions)
     case reveal(Engine, level: Int, RevealMethod, cycles: Int, WindowOptions)
+    case capture(Engine, level: Int, CaptureOutput, ask: Bool, WindowOptions)
 }
 
 /// Options of every command that shows a window.
@@ -33,17 +34,21 @@ public let usage = """
       cover --engine E --level L      curtain first, then you start and end the show (row 11)
       reveal --engine E --level L --method order|alpha|fade [--cycles 10]
                                       wait for the show, then hide and show the curtain over it (row 10)
+      capture --engine E --level L [--output window|cover] [--ask]
+                                      wait for the show, then capture it into our window: a corner one
+                                      (default) or a full one (rows 13 to 15). Needs Screen Recording;
+                                      only --ask may prompt for it (row 16)
       note <row> [--run <id>] yes|no ["text"]
                                       record what you saw in a run of a row; the latest, unless --run
                                       names another. Rows 8K and 8P also need --space own|shared|unsure
       table                           print the results table from the run logs
       --help                          print this text
 
-    safety, pin, ladder, cover and reveal show a window. They need --display <uuid|D1|D2> and take
-    --seconds N (5 to 300, default 60) and --policy accessory|regular (default accessory).
+    safety, pin, ladder, cover, reveal and capture show a window. They need --display <uuid|D1|D2> and
+    take --seconds N (5 to 300, default 60) and --policy accessory|regular (default accessory).
     Ways out: Control-Option-Command-Q, double-click, the time limit, Control-C, closing Terminal.
 
-    Exit codes: 0 done, 1 failed or not measured, 2 usage or refused for safety.
+    Exit codes: 0 done, 1 failed or not measured, 2 usage or refused for safety, 3 permission missing.
     """
 
 /// `arguments` without the program name.
@@ -74,6 +79,13 @@ public func parseArguments(_ arguments: [String]) throws(UsageError) -> Command 
         return .reveal(
             try options.choice("--engine"), level: try options.level(), try options.choice("--method"),
             cycles: try options.number("--cycles", in: 1...100) ?? 10, try options.window())
+    case "capture":
+        let options = try Options(
+            rest, allowed: ["--engine", "--level", "--output"] + windowOptions, flags: ["--ask"])
+        return .capture(
+            try options.choice("--engine"), level: try options.level(),
+            options["--output"] == nil ? .window : try options.choice("--output"), ask: options.has("--ask"),
+            try options.window())
     default:
         throw UsageError(message: "unknown command \(name)")
     }
@@ -82,14 +94,21 @@ public func parseArguments(_ arguments: [String]) throws(UsageError) -> Command 
 private let windowOptions = ["--display", "--seconds", "--policy"]
 private let levels = 0...Int(Int32.max)
 
-/// `--name value` pairs, each at most once, and the remaining values.
+/// `--name value` pairs and flags without a value, each at most once, and the remaining values.
 private struct Options {
     var values: [String] = []
     private var options: [String: String] = [:]
+    private var set: Set<String> = []
 
-    init(_ arguments: [String], allowed: [String], values allowsValues: Bool = false) throws(UsageError) {
+    init(
+        _ arguments: [String], allowed: [String], flags: [String] = [], values allowsValues: Bool = false
+    ) throws(UsageError) {
         var remaining = arguments[...]
         while let argument = remaining.popFirst() {
+            if flags.contains(argument) {
+                guard set.insert(argument).inserted else { throw UsageError(message: "\(argument) only once") }
+                continue
+            }
             guard allowed.contains(argument) else {
                 guard allowsValues else { throw UsageError(message: "unknown argument \(argument)") }
                 values.append(argument)
@@ -103,6 +122,8 @@ private struct Options {
     }
 
     subscript(name: String) -> String? { options[name] }
+
+    func has(_ flag: String) -> Bool { set.contains(flag) }
 
     func choice<T: RawRepresentable & CaseIterable>(_ name: String) throws(UsageError) -> T where T.RawValue == String {
         guard let value = options[name].flatMap(T.init(rawValue:)) else {

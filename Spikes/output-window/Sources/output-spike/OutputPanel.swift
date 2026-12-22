@@ -24,12 +24,18 @@ final class OutputPanel: NSPanel {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
-/// Flat colour, a one-pixel border, and the strip that says how to get rid of the window.
+/// Flat colour, a one-pixel border, and the strip that says how to get rid of the window. `capture`
+/// puts a picture in between.
 final class CurtainView: NSView {
     var seconds = 0 {
-        didSet { if seconds != oldValue { needsDisplay = true } }
+        didSet {
+            guard seconds != oldValue else { return }
+            needsDisplay = true
+            strip?.needsDisplay = true
+        }
     }
     private let onDoubleClick: () -> Void
+    private var strip: StripView?
 
     init(onDoubleClick: @escaping () -> Void) {
         self.onDoubleClick = onDoubleClick
@@ -45,17 +51,60 @@ final class CurtainView: NSView {
         if event.clickCount >= 2 { onDoubleClick() }
     }
 
+    /// `picture` fills the window; the border and the strip move to a view above it.
+    func show(picture: NSView) {
+        wantsLayer = true
+        let strip = StripView(curtain: self)
+        for view in [picture, strip] {
+            // Also now: `resizeSubviews` is not called if the window keeps the size it has.
+            view.frame = bounds
+            addSubview(view)
+        }
+        self.strip = strip
+    }
+
+    /// Every click is for this view, also one on the picture or the strip.
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        for view in subviews { view.frame = bounds }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        NSColor(srgbRed: 0.08, green: 0.1, blue: 0.16, alpha: 1).setFill()
+        background.setFill()
         bounds.fill()
+        drawBorderAndStrip()
+    }
+
+    fileprivate func drawBorderAndStrip() {
         NSColor.white.setFill()
         bounds.frame(withWidth: 1 / (window?.backingScaleFactor ?? 1))
         let text = "S4 test · closes in \(seconds) s · Control-Option-Command-Q, or double-click"
         let font = NSFont.monospacedDigitSystemFont(ofSize: bounds.width < 1000 ? 11 : 20, weight: .regular)
         let string = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.white])
         let size = string.size()
-        string.draw(at: CGPoint(x: (bounds.width - size.width) / 2, y: 20))
+        let origin = CGPoint(x: (bounds.width - size.width) / 2, y: 20)
+        // Readable over a picture too.
+        background.setFill()
+        CGRect(origin: origin, size: size).insetBy(dx: -6, dy: -3).fill()
+        string.draw(at: origin)
     }
+
+    private var background: NSColor { NSColor(srgbRed: 0.08, green: 0.1, blue: 0.16, alpha: 1) }
+}
+
+/// Draws the curtain's border and strip over a picture, and nothing else.
+private final class StripView: NSView {
+    private unowned let curtain: CurtainView
+
+    init(curtain: CurtainView) {
+        self.curtain = curtain
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) { curtain.drawBorderAndStrip() }
 }
 
 /// The real window behind the session's protocol.
@@ -63,9 +112,10 @@ final class PanelWindow: OutputWindow {
     let panel = OutputPanel()
     private let view: CurtainView
 
-    init(onDoubleClick: @escaping () -> Void) {
+    init(picture: NSView? = nil, onDoubleClick: @escaping () -> Void) {
         view = CurtainView(onDoubleClick: onDoubleClick)
         panel.contentView = view
+        if let picture { view.show(picture: picture) }
     }
 
     var id: Int { panel.windowNumber }

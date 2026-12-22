@@ -62,6 +62,9 @@ public final class OutputSession {
     public enum Size {
         case full
         case centered(CGSize)
+        /// Bottom right, 40 points from both edges: 960 × 540, or half the display in a direction where
+        /// that is smaller [C7].
+        case corner
     }
 
     /// Everything the session needs from outside.
@@ -219,11 +222,17 @@ public final class OutputSession {
 
     func frame(on display: Display) -> CGRect {
         switch size {
-        case .full: display.bounds
+        case .full: return display.bounds
         case .centered(let size):
-            CGRect(
+            return CGRect(
                 x: (display.bounds.midX - size.width / 2).rounded(),
                 y: (display.bounds.midY - size.height / 2).rounded(), width: size.width, height: size.height)
+        case .corner:
+            let width = min(960, (display.bounds.width / 2).rounded(.down))
+            let height = min(540, (display.bounds.height / 2).rounded(.down))
+            return CGRect(
+                x: display.bounds.maxX - 40 - width, y: display.bounds.maxY - 40 - height,
+                width: width, height: height)
         }
     }
 
