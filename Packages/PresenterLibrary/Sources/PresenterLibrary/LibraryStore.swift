@@ -96,7 +96,17 @@ final class LibraryStore: Sendable {
     }
 
     /// Nothing is written to a record from here on: another process may have the library.
-    func release() { lock.withLock { $0 = nil } }
+    ///
+    /// Unlocked, not only closed: a program that is being started has a copy of every descriptor for a moment, and the
+    /// lock would last as long as the copy.
+    func release() {
+        lock.withLock {
+            if let held = $0, flock(held.number, LOCK_UN) != 0 {
+                LibraryLog.logger.error("library not unlocked: error \(errno)")
+            }
+            $0 = nil
+        }
+    }
 
     // MARK: Recovery
 
