@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>app.presenter.spike.powerpoint</string>
+    <key>CFBundleName</key>
+    <string>powerpoint-spike</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>This test tool controls PowerPoint to measure how The Presenter could drive a slide show.</string>
+</dict>
+</plist>
