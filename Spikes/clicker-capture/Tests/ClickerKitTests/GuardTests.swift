@@ -28,7 +28,7 @@ private func expect(_ test: GuardCase) {
 }
 
 /// The receiver that also carries the keyboard the owner typed on.
-private let dongleKeyboard = interface(3, elements: [key(0x0A), key(0x12), key(0x28)])
+private let dongleKeyboard = interface(3, descriptor: "keyboard keys")
 private let mouse = interface(4, primary: mousePrimary)
 private let bothSenders = [clicker, consumerInterface()]
 private let virtualKeyboard = interface(50, vendor: 5, product: 6, location: nil, transport: "Virtual")
@@ -61,7 +61,7 @@ private let bareKeyboard = interface(51, vendor: 5, product: 6, location: nil, t
         devices: [interface(1, usages: [keyboardPrimary, touchPadUsage]), laptop], refusal: .touchpad),
     GuardCase(
         testDescription: "touchpad among the elements",
-        devices: [interface(1, elements: clickerChords + [touchPadUsage]), laptop], refusal: .touchpad),
+        devices: [interface(1, elements: [touchPadUsage]), laptop], refusal: .touchpad),
     GuardCase(
         testDescription: "a press from the mouse interface", profileUsed: profile(senders: [clicker, mouse]),
         devices: [clicker, mouse, laptop], refusal: .pointerOnly),
@@ -116,7 +116,7 @@ private let bareKeyboard = interface(51, vendor: 5, product: 6, location: nil, t
         confirmed: .returned(InterfaceShape(of: clicker)), refusal: .interfaceMissing),
     GuardCase(
         testDescription: "a sender describes itself differently now",
-        devices: [interface(1, elements: [key(0x4E)]), laptop],
+        devices: [interface(1, descriptor: "other keys"), laptop],
         confirmed: .returned(InterfaceShape(of: clicker)), refusal: .interfaceMissing),
     GuardCase(
         testDescription: "two interfaces with the shape of a sender",
@@ -164,7 +164,7 @@ func anExternalClickerIsAccepted(transport: String) {
         devices: [consumerInterface(), clicker, laptop], captured: [1, 2]),
     GuardCase(
         testDescription: "a second interface that declares a learned usage but sent nothing",
-        devices: [clicker, interface(2, elements: clickerChords + [key(0x29)]), laptop], captured: [1]),
+        devices: [clicker, interface(2, descriptor: "other keys"), laptop], captured: [1]),
     GuardCase(
         testDescription: "a mouse that sent nothing", devices: [clicker, mouse, laptop], captured: [1]),
     GuardCase(

@@ -87,7 +87,8 @@ struct Answers: Sendable, CustomTestStringConvertible {
         Answers(tool: nil, owner: false, expected: .notRun),
     ])
 func twoPartRow(row: String, answers: Answers) {
-    var records = [measured(answers.tool, row: row)]
+    // Without a long press, row 10 has a caveat of its own.
+    var records = [measured(answers.tool, row: row, numbers: row == "10" ? [Record.longestHoldMsKey: 2000] : [:])]
     if let owner = answers.owner { records.append(noted(owner, row: row)) }
     #expect(verdict(row: row, condition: condition(), records: records) == answers.expected)
 }
@@ -139,6 +140,13 @@ private func timing(_ p95: Double, _ presses: Double) -> [String: Double] {
         numbers: [Record.pressesKey: 41], owner: true, pressed: 40, expected: .no),
     RowCase(testDescription: "no --pressed", row: "6", numbers: [Record.pressesKey: 40], owner: true, expected: .ask),
     RowCase(testDescription: "not answered", row: "6", numbers: [Record.pressesKey: 40], expected: .ask),
+    RowCase(
+        testDescription: "Next held", row: "10", numbers: [Record.longestHoldMsKey: 2000], owner: true,
+        expected: .works),
+    RowCase(
+        testDescription: "Next held too briefly", row: "10", numbers: [Record.longestHoldMsKey: 1999], owner: true,
+        expected: .caveat),
+    RowCase(testDescription: "Next never held", row: "10", owner: true, expected: .caveat),
     RowCase(testDescription: "nothing counted", row: "6", owner: true, pressed: 0, expected: .notRun),
     RowCase(
         testDescription: "uncaptured interfaces", row: "4", numbers: [Record.notCapturedKey: 2], owner: true,
@@ -162,6 +170,15 @@ func rowRules(_ test: RowCase) {
         records.append(noted(owner, row: test.row, pressed: test.pressed, text: test.text))
     }
     #expect(verdict(row: test.row, condition: condition(), records: records) == test.expected)
+}
+
+@Test func aRowTenWithoutAHoldSaysSo() {
+    let records = { (hold: Double, tool: Bool) in
+        [measured(tool, row: "10", condition: condition("tap"), numbers: [Record.longestHoldMsKey: hold])]
+    }
+    #expect(summary(of: "10", records(500, true))[0].hasSuffix(": Next was not held for 2 s"))
+    #expect(!summary(of: "10", records(2000, true))[0].contains("held"))
+    #expect(!summary(of: "10", records(500, false))[0].contains("held"))
 }
 
 private func silentWitness(at time: Double = 10, run: String = "a", all: Double? = 8) -> Record {

@@ -1,6 +1,9 @@
-// Only `--help`, `table` and `note` are built. None of them opens a device or needs a permission.
+// `learn`, `exits`, `listen`, `seize` and `tap` open devices (Commands.swift); the others never do. `tap`,
+// `listen` and `seize` create an event tap (EventTap.swift). Only `access --ask` is meant to prompt for a
+// permission.
 import ClickerKit
 import Foundation
+import SpikeRun
 
 /// `runs/` next to Package.swift, wherever the tool is started from.
 let runs = URL(filePath: #filePath)
@@ -12,7 +15,7 @@ func printError(_ text: String) {
     try? FileHandle.standardError.write(contentsOf: Data((text + "\n").utf8))
 }
 
-func run(_ command: Command) throws -> Int32 {
+@MainActor func run(_ command: Command) throws -> Int32 {
     if geteuid() == 0, !command.allowedAsRoot {
         printError("refused: only seize may run under sudo")
         return 2
@@ -36,19 +39,35 @@ func run(_ command: Command) throws -> Int32 {
             printError("row \(row) has no run with that id")
             return 1
         }
-        try RunLog(directory: runs, command: "note").append(record)
+        // Row 0: the tool's result comes from this process, once the one with the clicker has ended.
+        let proof = row == "0" ? checkExit(run: record.run, records: records) : nil
+        let log = try RunLog(directory: runs, command: "note")
+        if let proof { try log.append(proof) }
+        try log.append(record)
         print("noted row \(row), condition \(record.condition.name), run \(record.run): \(yes ? "yes" : "no")")
-        if !hasResult(row: row, run: record.run, records: records) {
+        if let proof {
+            let result = proof.tool.map { $0 ? "passed" : "failed" } ?? "not measured"
+            print("tool: \(result), \(proof.note)")
+        }
+        if !hasResult(row: row, run: record.run, records: records + [proof].compactMap(\.self)) {
             printError("warning: that run gave no result, so this answer does not count; name another with --run")
         } else if row == "6", yes, pressed == nil {
             printError("warning: row 6 counts only with --pressed N")
         }
-    case .list, .selfCheck, .access, .learn, .exits, .listen, .seize, .tap:
-        printError("this command is not built yet")
-        return 2
+    case .list(let elements):
+        listDevices(elements: elements)
+    case .selfCheck:
+        return selfCheck()
+    case .access(let ask):
+        return showAccess(ask: ask)
+    case .learn, .exits, .listen, .seize, .tap:
+        return try runCapture(command, runs: runs)
     }
     return 0
 }
+
+// Before anything else: a crash must end the process at once.
+SystemExits.endCrashesAtOnce()
 
 do {
     let command = try parseArguments(Array(CommandLine.arguments.dropFirst()))
