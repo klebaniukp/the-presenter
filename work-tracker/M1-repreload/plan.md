@@ -1,4 +1,4 @@
-Status: planned (2026-12-22)
+Status: implemented and reviewed (2026-12-22)
 
 # Reload a held item when its player-relevant fields change
 
