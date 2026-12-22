@@ -54,13 +54,15 @@ private struct LineKey: Hashable {
 /// There is no overall verdict per row.
 public func resultsTable(_ records: [Record]) -> String {
     let controls = Controls(records)
+    let starts = runStarts(records)
     let logged = Dictionary(grouping: records) { LineKey(row: $0.row, condition: $0.condition) }
     var measured: [String: Set<Condition>] = [:]
     for record in records where record.owner == nil { measured[record.row, default: []].insert(record.condition) }
 
     let lines = resultRows.flatMap { id, capability, always in
         lineConditions(always, measured: measured[id] ?? []).map { condition in
-            let evidence = Evidence(logged[LineKey(row: id, condition: condition)] ?? [], controls: controls)
+            let mine = logged[LineKey(row: id, condition: condition)] ?? []
+            let evidence = Evidence(mine, controls: controls, starts: starts)
             let note = ([evidence.result?.note, evidence.owner?.note].compactMap(\.self) + evidence.remarks)
                 .filter { !$0.isEmpty }.joined(separator: "; ")
             return line(

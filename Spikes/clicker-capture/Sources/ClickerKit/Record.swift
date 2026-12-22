@@ -38,6 +38,8 @@ public struct Record: Codable, Equatable, Sendable {
     public static let witnessAllKey = "witnessAll"
     /// Learned keys sent by the proven keyboard. More than 0: the witness counts mean nothing (row 4).
     public static let keyboardLearnedKey = "keyboardLearned"
+    /// 1: the record an exit run writes before it opens the clicker (row 0).
+    public static let startedKey = "started"
     /// 1: our client or tap was found when the run began (row 0).
     public static let seenAtStartKey = "seenAtStart"
     /// 1: the run ended for a reason that is no exit (row 0).
