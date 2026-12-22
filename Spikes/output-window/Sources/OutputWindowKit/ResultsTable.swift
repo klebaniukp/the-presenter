@@ -1,13 +1,14 @@
 import Foundation
 
-private let exits = Exit.allCases.map { "accessory/\($0.rawValue)" } + ["regular/key", "regular/mouse"]
+/// The lines of row 0.
+let exitConditions = Exit.allCases.map { "accessory/\($0.rawValue)" } + ["regular/key", "regular/mouse"]
 private let ladderRows: Set = ["8K", "8P", "9K", "9P"]
 
 /// A row of the results table, with the conditions it always shows.
 public typealias ResultRow = (id: String, capability: String, conditions: [String])
 
 private let pinRows: [ResultRow] = [
-    ("0", "Each exit works", exits),
+    ("0", "Each exit works", exitConditions),
     ("1", "Fills the chosen display", ["accessory/still"]),
     ("2", "Cmd-Tab", ["accessory/cmdtab"]),
     ("3", "Mission Control", ["accessory/mission"]),
