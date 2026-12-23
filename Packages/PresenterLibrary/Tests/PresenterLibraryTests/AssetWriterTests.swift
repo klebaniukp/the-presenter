@@ -869,6 +869,203 @@ private func summary(_ outcome: ProcessingOutcome) -> [String] {
         #expect(try bench.tree() == [])
     }
 
+    // MARK: What production gets
+
+    @Test func byDefaultHeldThreadsAreCountedForTheWholeApp() {
+        let writer = AssetWriter()
+        #expect(writer.abandoned === AbandonedWork.shared)
+        #expect(String(describing: writer.limits) == String(describing: LibraryLimits()))
+    }
+
+    // MARK: Folders in the way
+
+    @Test func aCopyThatCannotBeStartedIsReportedMissing() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let url = try bench.pdf(pages: 2) { _, context in writeText("x", at: CGPoint(x: 100, y: 100), on: context) }
+        try FileManager.default.createDirectory(at: bench.work.appendingPathComponent("safe.partial"),
+                                                withIntermediateDirectories: false)
+
+        let outcome = try await writer().process(job(.pdf, url, bench))
+
+        #expect(summary(outcome) == ["assets.missing amber []"])
+        #expect((outcome.safe, outcome.safeSlideCount, outcome.thumbnailCount) == (.none, 0, 2))
+        #expect(try bench.tree() == ["thumbs", "thumbs/0001.jpg", "thumbs/0002.jpg"])
+    }
+
+    @Test func thumbnailsThatCannotBeNamedAreNotCounted() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let url = try bench.pdf(pages: 2) { _, context in writeText("x", at: CGPoint(x: 100, y: 100), on: context) }
+        try FileManager.default.createDirectory(at: bench.thumbs, withIntermediateDirectories: false)
+        try Data("old".utf8).write(to: bench.thumbs.appendingPathComponent("old.txt"))
+
+        let outcome = try await writer().process(job(.pdf, url, bench))
+
+        #expect(summary(outcome) == [])
+        #expect((outcome.safe, outcome.thumbnailCount) == (.folder, 0))
+        #expect(try bench.tree() == ["safe", "safe/0001.jpg", "safe/0002.jpg", "safe/manifest.json",
+                                     "thumbs", "thumbs/old.txt"])
+        #expect(try Data(contentsOf: bench.thumbs.appendingPathComponent("old.txt")) == Data("old".utf8))
+    }
+
+    @Test func aDiskThatFillsDuringPreparationLeavesNoPartialPicture() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let url = try bench.pdf(pages: 2) { _, context in writeText("x", at: CGPoint(x: 100, y: 100), on: context) }
+        let writes = OSAllocatedUnfairLock(initialState: 0)
+        var filling = writer()
+        // The first slide's two files fit; from then on each write stops half way.
+        filling.writeAsset = { handle, data in
+            let number = writes.withLock {
+                $0 += 1
+                return $0
+            }
+            guard number > 2 else { return try handle.write(contentsOf: data) }
+            try handle.write(contentsOf: data.prefix(data.count / 2))
+            throw POSIXError(.ENOSPC)
+        }
+
+        let outcome = try await filling.process(job(.pdf, url, bench))
+
+        #expect(summary(outcome) == ["assets.missing amber []"])
+        #expect((outcome.safe, outcome.safeSlideCount, outcome.thumbnailCount) == (.none, 0, 1))
+        #expect(try bench.tree() == ["thumbs", "thumbs/0001.jpg"])
+    }
+
+    // MARK: Nothing to draw
+
+    @Test func aDeckOfAnEngineIsNotLookedAtHere() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let players = await Players()
+
+        let outcome = try await writer(players).process(job(.powerpoint, bench.source, bench))
+
+        #expect(summary(outcome) == [])
+        #expect(!outcome.report.isComplete && outcome.safe == .none)
+        #expect(await players.made.isEmpty)
+        #expect(try bench.tree() == [])
+    }
+
+    // MARK: Video deadlines
+
+    @Test func aVideoCheckOverItsTimeMakesNoPlayer() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let url = try await TestMovie(folder: bench.source).clip()
+        var limits = LibraryLimits()
+        limits.openSeconds = 0
+        let players = await Players()
+
+        let outcome = try await writer(players, limits: limits).process(job(.video, url, bench))
+
+        #expect(summary(outcome) == ["check.timeout red []"])
+        #expect(!outcome.report.isComplete)
+        #expect(await players.made.isEmpty)
+        #expect(try bench.tree() == [])
+    }
+
+    @Test func aHungStillOfAVideoEndsTheCheck() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let url = try await TestMovie(folder: bench.source).clip()
+        var limits = LibraryLimits()
+        limits.pageSeconds = 0.2 // the fake player never answers
+        let players = await Players()
+        await MainActor.run {
+            players.isFake = true
+            players.prepare = { $0.hangs = [1] }
+        }
+
+        let outcome = try await writer(players, limits: limits).process(job(.video, url, bench))
+
+        #expect(summary(outcome) == ["check.timeout red []", "assets.missing amber []"])
+        #expect(!outcome.report.isComplete)
+        #expect((outcome.slideCount, outcome.safe, outcome.thumbnailCount) == (1, .none, 0))
+        #expect(await players.drawn == [1])
+        #expect(await players.stops == [1])
+        #expect(try bench.tree() == [])
+    }
+
+    // MARK: Stalled image files
+
+    @Test func aFolderThatIsNeverListedEndsTheCheck() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let gate = Gate()
+        defer { gate.open() }
+        var limits = LibraryLimits()
+        limits.pageSeconds = 1
+        let players = await Players()
+        await MainActor.run { players.isFake = true }
+        var stuck = writer(players, limits: limits)
+        stuck.listImages = { _ in
+            gate.wait()
+            return []
+        }
+
+        let outcome = try await stuck.process(job(.images, bench.source, bench))
+
+        #expect(summary(outcome) == ["check.timeout red []"])
+        #expect(!outcome.report.isComplete && outcome.slideCount == nil && outcome.safe == .none)
+        #expect(await players.drawn == [])
+        #expect(await players.stops == [1])
+        #expect(try bench.tree() == [])
+    }
+
+    @Test func anImageThatIsNeverReadEndsTheCheck() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let gate = Gate()
+        defer { gate.open() }
+        var limits = LibraryLimits()
+        limits.pageSeconds = 1
+        let players = await Players()
+        await MainActor.run { players.isFake = true }
+        var stuck = writer(players, limits: limits)
+        stuck.listImages = { [$0.appendingPathComponent("0001.png")] }
+        stuck.inspectImage = { _, _ in
+            gate.wait()
+            return []
+        }
+
+        let outcome = try await stuck.process(job(.images, bench.source, bench))
+
+        #expect(summary(outcome) == ["check.timeout red []"])
+        #expect(!outcome.report.isComplete)
+        #expect((outcome.slideCount, outcome.safe, outcome.thumbnailCount) == (3, .content, 0))
+        #expect(await players.drawn == [])
+        #expect(await players.stops == [1])
+        #expect(try bench.tree() == [])
+    }
+
+    @Test func aRunCancelledWhileAnImageIsReadLeavesNothing() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let gate = Gate()
+        defer { gate.open() }
+        let players = await Players()
+        await MainActor.run { players.isFake = true }
+        var stuck = writer(players) // with an `AbandonedWork` of its own
+        stuck.listImages = { [$0.appendingPathComponent("0001.png")] }
+        stuck.inspectImage = { _, _ in
+            gate.wait()
+            return []
+        }
+        let task = Task { [stuck] in try await stuck.process(job(.images, bench.source, bench)) }
+        try await gate.waitUntilEntered()
+
+        task.cancel()
+
+        await #expect(throws: CancellationError.self) { try await task.value }
+        // The gate gives up by itself, and a later check would then throw the same error. A read that is still held
+        // shows that the cancel ended the wait.
+        #expect(stuck.abandoned.count == 1)
+        #expect(try bench.tree() == [])
+        #expect(await players.stops == [1])
+    }
+
     // MARK: Main actor
 
     @Test func aHundredPagesNeverHoldTheMainActor() async throws {
