@@ -367,3 +367,72 @@ func readingFailsDuringTheCopy(code: Int32, error: ImportError) async throws {
 @Test func freeSpaceOfARealDisk() throws {
     #expect(try FileCopier.freeSpace(at: FileManager.default.temporaryDirectory) > 0)
 }
+
+@Test func theCopierOfTheAppCountsHeldThreadsWithAllOthers() throws {
+    let copier = FileCopier()
+    #expect(copier.abandoned === AbandonedWork.shared)
+    #expect("\(copier.limits)" == "\(LibraryLimits())")
+    #expect(try copier.system.freeSpace(FileManager.default.temporaryDirectory) > 0)
+}
+
+// MARK: Calls that do not do what was asked
+
+/// A signal can end either call before it has done anything.
+@Test func anInterruptedReadOrWriteIsTriedAgain() async throws {
+    try await ImportPlace.with { place in
+        place.limits.copyPieceBytes = 1000
+        let data = bytes(3000)
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let writes = OSAllocatedUnfairLock(initialState: 0)
+        place.system.read = { descriptor, buffer in
+            if reads.withLock({ $0 += 1; return $0 }) == 2 { errno = EINTR; return -1 }
+            return Darwin.read(descriptor, buffer.baseAddress, buffer.count)
+        }
+        place.system.write = { descriptor, piece in
+            if writes.withLock({ $0 += 1; return $0 }) == 2 { errno = EINTR; return -1 }
+            return Darwin.write(descriptor, piece.baseAddress, piece.count)
+        }
+        let copy = try await place.copy(try await place.inspect(try place.file("Talk.pdf", data)))
+        #expect(copy.checksum == "sha256:" + sha256(data))
+        #expect(try Data(contentsOf: place.work.appendingPathComponent(copy.name)) == data)
+        #expect(reads.withLock { $0 } == 4)
+        #expect(writes.withLock { $0 } == 4)
+    }
+}
+
+@Test func aDiskThatTakesNoBytesEndsTheCopy() async throws {
+    try await ImportPlace.with { place in
+        place.system.write = { _, _ in 0 }
+        let source = try await place.inspect(try place.file("Talk.pdf"))
+        await #expect(throws: ImportError.libraryNotWritable) { try await place.copy(source) }
+        #expect(try place.leftovers().isEmpty)
+    }
+}
+
+@Test func aCopyThatCannotBeRemovedDoesNotReplaceTheError() async throws {
+    try await ImportPlace.with { place in
+        place.limits.copyPieceBytes = 1000
+        let work = place.work
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        place.system.read = { descriptor, buffer in
+            if reads.withLock({ $0 += 1; return $0 }) == 2 { errno = EIO; return -1 }
+            return Darwin.read(descriptor, buffer.baseAddress, buffer.count)
+        }
+        place.system.step = { if $0 == .copied(1000) { chmod(work.path, 0o500) } }
+        defer { chmod(work.path, 0o700) }
+        let source = try await place.inspect(try place.file("Talk.pdf", bytes(3000)))
+        await #expect(throws: ImportError.sourceUnreadable) { try await place.copy(source) }
+        #expect(try place.leftovers() == ["\(deck).pdf"]) // it could not be removed
+    }
+}
+
+@Test func aSourceThatCannotBeReadAgainAfterTheCopy() async throws {
+    try await ImportPlace.with { place in
+        let inner = try place.file("Talk.key/Data/a").deletingLastPathComponent()
+        let source = try await place.inspect(inner.deletingLastPathComponent())
+        place.system.step = { if $0 == .copied(7) { chmod(inner.path, 0) } }
+        defer { chmod(inner.path, 0o700) }
+        await #expect(throws: ImportError.sourceUnreadable) { try await place.copy(source) }
+        #expect(try place.leftovers().isEmpty)
+    }
+}

@@ -190,6 +190,28 @@ private func alias(at url: URL, to target: URL) throws {
     }
 }
 
+@Test func aParentFolderThatLinksToItselfCannotBeRead() async throws {
+    try await ImportPlace.with { place in
+        let (first, second) = (place.stick.appendingPathComponent("first"), place.stick.appendingPathComponent("second"))
+        try FileManager.default.createSymbolicLink(at: first, withDestinationURL: second)
+        try FileManager.default.createSymbolicLink(at: second, withDestinationURL: first)
+        await #expect(throws: ImportError.sourceUnreadable) {
+            try await place.inspect(first.appendingPathComponent("Talk.pdf"))
+        }
+    }
+}
+
+@Test func anImportStepAnswersWithImportErrorsOnly() async {
+    let rows: [(any Error & Sendable, ImportError)] = [
+        (CocoaError(.fileReadUnknown), .sourceUnreadable), (CancellationError(), .cancelled),
+    ]
+    for (thrown, expected) in rows {
+        await #expect(throws: expected) {
+            try await runImportStep(stall: 60, abandoned: AbandonedWork()) { _ -> Int in throw thrown }
+        }
+    }
+}
+
 @Test func sizesOverTheLimitAreRefused() async throws {
     try await ImportPlace.with { place in
         place.limits.pdfBytes = 10
