@@ -249,7 +249,7 @@ private struct Cursor {
 
 /// The delegate of one parse. It is not Sendable and never leaves `XMLScan.read`: `XMLParser` calls it on the calling
 /// thread, and only before `parse()` returns.
-private final class XMLReading: NSObject, XMLParserDelegate {
+final class XMLReading: NSObject, XMLParserDelegate {
     private enum Frame {
         case element
         case alternatives(isTaken: Bool) // mc:AlternateContent
