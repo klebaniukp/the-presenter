@@ -1047,7 +1047,7 @@ private func summary(_ outcome: ProcessingOutcome) -> [String] {
         defer { gate.open() }
         let players = await Players()
         await MainActor.run { players.isFake = true }
-        var stuck = writer(players) // the page time is far off: only the cancel can end the wait
+        var stuck = writer(players) // with an `AbandonedWork` of its own
         stuck.listImages = { [$0.appendingPathComponent("0001.png")] }
         stuck.inspectImage = { _, _ in
             gate.wait()
@@ -1059,6 +1059,9 @@ private func summary(_ outcome: ProcessingOutcome) -> [String] {
         task.cancel()
 
         await #expect(throws: CancellationError.self) { try await task.value }
+        // The gate gives up by itself, and a later check would then throw the same error. A read that is still held
+        // shows that the cancel ended the wait.
+        #expect(stuck.abandoned.count == 1)
         #expect(try bench.tree() == [])
         #expect(await players.stops == [1])
     }

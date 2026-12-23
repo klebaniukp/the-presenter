@@ -50,3 +50,14 @@ One is not on that list: line 356, `guard !probe.isCancelled` in `AssetFolders.a
 
 ## Temporary folders
 All tests remove their folder with `defer`. At the end, the only `presenter-library-*` folders seen in the system temporary directory were short-lived ones made while another worktree's tests were running.
+
+## Fix round (2026-12-23, after bb9655e)
+Review finding: `aRunCancelledWhileAnImageIsReadLeavesNothing` passed even when cancelling did nothing. The `Gate` gives up by itself after 5 s, and a later `checkCancellation()` then throws the same error. The comment "only the cancel can end the wait" was wrong, and so was the line above under "Differences from the spec" that relied on it: the test did not prove that the cancel ended the wait.
+
+Fix, in that test only: `#expect(stuck.abandoned.count == 1)` after the expected error, and a corrected comment. `stuck` has an `AbandonedWork` of its own (made by the `writer` helper), so the count is this test's alone.
+
+| Check | Result |
+|---|---|
+| The test, 20 times on the current code | 20/20 passed, about 0.01 s each |
+| Scratch copy with the `onCancel` of `runBlocking` emptied | failed after 5.2 s, on the new expectation only |
+| Full PresenterLibrary suite, once | 406 tests passed |
