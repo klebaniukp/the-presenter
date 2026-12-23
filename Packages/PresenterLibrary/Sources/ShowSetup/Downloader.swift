@@ -35,13 +35,17 @@ enum DownloadRules {
     static func isTooLarge(_ bytes: Int64) -> Bool { bytes > Int64(AptosPackage.maximumBytes) }
 }
 
-/// The download over the network. No test runs it: the tests stand in for it.
+/// The download over the network. Its tests answer every request themselves, so that none reaches the network.
 struct WebDownloader: Downloading {
+    /// A test puts a `URLProtocol` of its own here, so that nothing goes to the network.
+    var configure: (@Sendable (URLSessionConfiguration) -> Void)? = nil
+
     func download(_ url: URL, to file: URL) async throws(DownloadFailure) -> Downloaded {
         guard DownloadRules.allows(url) else { throw .refusedAddress }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30
         configuration.timeoutIntervalForResource = 300
+        configure?(configuration)
         let receiver = Receiver(file)
         let session = URLSession(configuration: configuration, delegate: receiver, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
