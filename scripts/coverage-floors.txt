@@ -1,0 +1,14 @@
+# Coverage floors, read by scripts/coverage.sh: the lowest percentage of a package's own
+# Sources/ that the tests may cover. Raise a floor by hand when coverage rises.
+# Lowering one is a visible diff in a pull request: say there why.
+# Rule: lines = measured minus 0.5, regions = measured minus 1.0, cut to one decimal.
+# A floor holds for the Mac and Xcode it was measured with.
+#
+# package            lines  regions   ('-' = no executable lines yet)
+PresenterCore        99.3   98.7
+PresenterDisplay     -      -
+PresenterEngines     -      -
+PresenterInput       -      -
+PresenterLibrary     94.4   90.7
+PresenterPlayers     98.9   93.7
+PresenterSession     98.2   93.1
