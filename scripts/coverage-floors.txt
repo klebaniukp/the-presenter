@@ -9,6 +9,6 @@ PresenterCore        99.3   98.7
 PresenterDisplay     -      -
 PresenterEngines     -      -
 PresenterInput       -      -
-PresenterLibrary     94.4   90.7
+PresenterLibrary     98.0   93.7
 PresenterPlayers     98.9   93.7
 PresenterSession     98.2   93.1
