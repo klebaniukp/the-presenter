@@ -12,6 +12,7 @@ Native macOS stage-playback app for live events: loop / situational / queued spe
 ## Build and check
 
 - `scripts/test.sh` runs `swift test` for every local package and fails if any of them fails.
+- `scripts/coverage.sh` runs the tests with code coverage and fails if a package is below its floor in `scripts/coverage-floors.txt`; name packages to run only those.
 - `scripts/check-app.sh` builds the Release app, checks its signature, entitlements and `Info.plist`, then opens it in the background for a few seconds to confirm it shows a window.
 - `scripts/check-app.sh --no-launch` does the same without opening the app (locked screen, or you are using the Mac).
 
