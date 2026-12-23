@@ -38,6 +38,9 @@ struct AssetWriter: Sendable {
     var abandoned = AbandonedWork.shared
     var makePlayer: MakePlayer = AssetWriter.player
     var freeSpace: @Sendable (URL) throws -> Int64 = FileCopier.freeSpace
+    var listImages: @Sendable (URL) -> [URL] = { (try? PagedPlayer.imageFiles(in: $0)) ?? [] }
+    var inspectImage: @Sendable (URL, LibraryLimits) -> [PreflightIssue] = checkImage
+    var writeAsset: @Sendable (FileHandle, Data) throws -> Void = { try $0.write(contentsOf: $1) }
 
     /// For PDF, images and video. Of the other kinds nothing is checked here.
     func process(_ job: ProcessingJob) async throws(CancellationError) -> ProcessingOutcome {
@@ -51,7 +54,7 @@ struct AssetWriter: Sendable {
         case .powerpoint, .keynote, .html: return outcome([], isComplete: false)
         }
 
-        let folders = AssetFolders(work: job.work, limits: limits, freeSpace: freeSpace)
+        let folders = AssetFolders(work: job.work, limits: limits, freeSpace: freeSpace, writeAsset: writeAsset)
         defer { folders.discardUnpublished() }
         let player = await makePlayer(job.kind, job.content, job.pdfNotes, limits)
         await Self.mute(player)
@@ -95,7 +98,7 @@ struct AssetWriter: Sendable {
         var files: [URL] = []
         if job.kind == .images {
             let content = job.content
-            guard let listed = try await offMain({ _ in (try? PagedPlayer.imageFiles(in: content)) ?? [] }) else {
+            guard let listed = try await offMain({ [listImages] _ in listImages(content) }) else {
                 return outcome([.checkTimeout], isComplete: false)
             }
             files = listed
@@ -127,7 +130,7 @@ struct AssetWriter: Sendable {
             var seen = PageCheck.Slide()
             if files.indices.contains(slide - 1) {
                 let file = files[slide - 1]
-                guard let issues = try await offMain({ [limits] _ in checkImage(file, limits: limits) }) else {
+                guard let issues = try await offMain({ [limits, inspectImage] _ in inspectImage(file, limits) }) else {
                     stopped = .checkTimeout
                     break
                 }
@@ -332,12 +335,15 @@ private final class AssetFolders: Sendable {
     private let work: URL
     private let limits: LibraryLimits
     private let freeSpace: @Sendable (URL) throws -> Int64
+    private let writeAsset: @Sendable (FileHandle, Data) throws -> Void
     private let bytes = OSAllocatedUnfairLock(initialState: Int64(0)) // written by this run
 
-    init(work: URL, limits: LibraryLimits, freeSpace: @escaping @Sendable (URL) throws -> Int64) {
+    init(work: URL, limits: LibraryLimits, freeSpace: @escaping @Sendable (URL) throws -> Int64,
+         writeAsset: @escaping @Sendable (FileHandle, Data) throws -> Void) {
         self.work = work
         self.limits = limits
         self.freeSpace = freeSpace
+        self.writeAsset = writeAsset
     }
 
     func create(_ folder: Folder) -> Bool {
@@ -359,7 +365,7 @@ private final class AssetFolders: Sendable {
         guard descriptor >= 0 else { return failed("asset not made", errno) }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         do {
-            try handle.write(contentsOf: data)
+            try writeAsset(handle, data)
             try handle.synchronize()
             try handle.close()
         } catch {
