@@ -1,4 +1,4 @@
-Status: in review (2026-12-23)
+Status: implemented and reviewed (2026-12-23)
 
 # Coverage gate
 
