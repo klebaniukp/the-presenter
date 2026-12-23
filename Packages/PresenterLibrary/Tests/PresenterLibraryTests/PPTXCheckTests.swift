@@ -127,6 +127,7 @@ struct PPTXErrorCase: Sendable, CustomTestStringConvertible {
     ].map { Self(error: $0.0, id: $0.1) } + [
         Self(error: BlockingError.stalled, id: "check.timeout"),
         Self(error: BlockingError.timedOut, id: "check.timeout"),
+        Self(error: CocoaError(.fileReadUnknown), id: "pptx.suspicious"), // of no kind that is expected
     ]
 }
 
@@ -174,6 +175,12 @@ struct PPTXCheckTests {
     @Test(arguments: PPTXErrorCase.all)
     func everyErrorHasItsIssue(of mapped: PPTXErrorCase) {
         #expect(PPTXCheck.issue(for: mapped.error).id == mapped.id)
+    }
+
+    @Test func theCheckOfTheAppCountsHeldThreadsWithAllOthers() {
+        let check = PPTXCheck(fonts: macFonts) // the shared catalogue would look at the user's font folder
+        #expect(check.abandoned === AbandonedWork.shared)
+        #expect("\(check.limits)" == "\(LibraryLimits())")
     }
 
     // MARK: Whole decks
