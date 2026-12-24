@@ -12,7 +12,7 @@ Plans, decisions, progress, reviews and run logs go to `work-tracker/<short-slug
 
 ## Git
 
-- Standing permission (owner, 2026-12-22): commit, push branches and open pull requests for this project. Never merge a pull request; the owner merges. Small pull requests, one logical piece each.
+- Standing permission (owner, 2026-12-22): commit, push branches and open pull requests for this project. While the project is in its early build phase, Claude also merges its pull requests after its checks and review, and deletes the branch (owner, 2026-12-24); the owner will say when that ends. Small pull requests, one logical piece each.
 - Follow-ups and problems go to GitHub issues.
 - Plain conventional commits: `type(scope): summary`, optional body. No `Co-Authored-By` or other attribution lines in commits or PR descriptions.
 
