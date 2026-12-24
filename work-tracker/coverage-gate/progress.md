@@ -18,3 +18,4 @@
 - U5: Library floor raised to 98.0 lines / 93.7 regions (lowest of three runs minus 0.5 and minus 1.0). Other floors unchanged.
 - Files still listed below 95 % of lines: `ShowSetup/Files.swift` 53/58, `ShowSetup/SetupContext.swift` 28/31 (three accepted closures), `PresenterCore/Player.swift` 12/13, `PresenterSession/SessionPlaces.swift` 9/10. Each had fewer than 8 missed lines, so the spec left them out.
 - Open: issues #86 and #87 (tests that can fail under load); the owner's answer on making the script a written rule before every PR; no CI exists, so the floor holds only when the script is run.
+- 2026-12-24: the owner confirmed the rule. `.claude/rules/working-rules.md` now requires `scripts/coverage.sh` before every pull request.
