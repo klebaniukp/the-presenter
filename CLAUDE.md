@@ -30,6 +30,7 @@ Packages/
   PresenterPlayers/     # Player protocol + PDFPlayer, ImagePlayer, VideoPlayer, HTMLPlayer, SafeModePlayer
   PresenterEngines/     # KeynoteEngine, PowerPointEngine (Apple Events adapters conforming to Player)
   PresenterLibrary/     # ingest, library storage, checksums, preflight, thumbnail/safe-mode generation
+  PresenterSession/     # show session: restore at launch, saving the show, link between the show and the library (headless)
   PresenterRemote/      # (v1.1) embedded HTTP/WebSocket server, Bonjour, web UI assets
 App/                    # SwiftUI operator UI, presenter view, settings, permissions onboarding
 Spikes/                 # throwaway Phase 0 prototypes, one folder per spike, each with FINDINGS.md
@@ -67,6 +68,6 @@ Central abstraction (refine in M1/M4): every playable item is driven through one
 
 ## Process
 - Task notes live in `work-tracker/<task>/` and **are committed** in this repository (owner, 2026-12-22). Rules: `.claude/rules/working-rules.md`.
-- Every change goes through a branch and a small pull request to `main`. Pull requests are opened by Claude and merged only by the owner. Follow-ups and problems found on the way become GitHub issues.
+- Every change goes through a branch and a small pull request to `main`. Pull requests are opened by Claude. While the project is in its early build phase Claude also merges them, after its own checks and review (owner, 2026-12-24); the owner will say when that ends. Follow-ups and problems found on the way become GitHub issues.
 - When something needs the owner (a decision, hardware, a permission prompt), flag it — a GitHub issue plus a line in the task's `progress.md` — and carry on with other work items. Stop only when the owner's input blocks everything that is left (owner, 2026-12-22).
 - Every part ships with tests. `swift test` must pass for each package a change touches.
