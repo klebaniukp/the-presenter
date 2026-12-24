@@ -16,6 +16,12 @@ Plans, decisions, progress, reviews and run logs go to `work-tracker/<short-slug
 - Follow-ups and problems go to GitHub issues.
 - Plain conventional commits: `type(scope): summary`, optional body. No `Co-Authored-By` or other attribution lines in commits or PR descriptions.
 
+## Test coverage
+
+- Keep test coverage as high as possible (owner, 2026-12-23).
+- Run `scripts/coverage.sh` before every pull request; it must exit 0 (owner, 2026-12-24). A change must not lower a package's coverage: add the tests in the same pull request.
+- Raise a floor in `scripts/coverage-floors.txt` when coverage rises. Lowering one needs the reason in the pull request. Never exclude a file from the measurement to lift the number; a line that cannot be tested is listed as accepted in the task notes.
+
 ## Scope
 
 - Do what was asked. No unrequested refactors, features or abstractions.
