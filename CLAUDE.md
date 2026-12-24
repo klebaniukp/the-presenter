@@ -11,8 +11,9 @@ Read before starting any work:
 
 ## Settled decisions (don't relitigate without new evidence)
 - **Swift**, AppKit for windows/output + SwiftUI for operator UI. No Electron/Tauri.
-- **Distribution outside the Mac App Store**: Developer ID signed + notarized, no App Sandbox (needs HID seize + Apple Events to other apps). Hardened Runtime with the Apple Events entitlement.
-- **Clicker input at HID level**: exclusive seize (`kIOHIDOptionsTypeSeizeDevice` or CoreHID equivalent), USB and Bluetooth through the same code path; `CGEventTap` only as fallback. Never rely on window focus for clicker input.
+- **Distribution outside the Mac App Store**, open source, downloaded from GitHub. No App Sandbox (needs HID seize + Apple Events to other apps). Hardened Runtime with the Apple Events entitlement. **Not Developer ID signed or notarized for now** (owner, 2026-12-24: no paid Apple Developer account yet): builds are ad-hoc signed, so a downloaded build shows a Gatekeeper warning and must be approved by hand, or built from source. Developer ID signing and notarization stay the target if an account is bought.
+- **Bundle identifier**: `app.presenter.ThePresenter`, final (owner, 2026-12-24).
+- **Clicker input at HID level**: exclusive seize (`kIOHIDOptionsTypeSeizeDevice` or CoreHID equivalent), USB and Bluetooth through the same code path; `CGEventTap` only as fallback. Never rely on window focus for clicker input. Anything that needs administrator rights (a privileged helper for the seize, see issue #28) sits behind a flag that users can turn off; without it the app falls back to a route that needs none (owner, 2026-12-24).
 - **Hybrid playback**: own players for PDF (PDFKit), images/video (AVFoundation), HTML (WKWebView). PowerPoint and Keynote are **remote-controlled engines** via Apple Events — never focus-dependent keystroke injection.
 - **Every deck gets a pre-rendered safe-mode copy** (slide images + video overlay metadata) at ingest.
 - **One presenter view owned by Presenter**; engines' own presenter views are disabled.
