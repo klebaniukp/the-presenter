@@ -17,3 +17,7 @@ Native macOS stage-playback app for live events: loop / situational / queued spe
 - `scripts/check-app.sh --no-launch` does the same without opening the app (locked screen, or you are using the Mac).
 
 Status: discovery complete; implementation started 2026-12-22 (see `work-tracker/`).
+
+## Licence
+
+MIT, see [`LICENSE`](LICENSE). Fonts are not part of this repository: `scripts/fonts.sh install` downloads them from their publisher under the publisher's own terms.
